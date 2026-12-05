@@ -11,6 +11,7 @@ The tests. Every rule of the design is a test against `http_fixture.c`, a loopba
 - [network_test.c](../../../test/network_test.c) - a pinned file fetched over the real stack, directly and through a relayed tunnel
 - [proxy_test.c](../../../test/proxy_test.c) - the tunnel the proxy cannot read, a refused tunnel, credentials, and every proxy that is refused
 - [request_support.h](../../../test/request_support.h) - building a request and an empty answer
+- [request_test.c](../../../test/request_test.c) - the url rules both stacks share: origins, loopback, and what a proxied request may follow
 - [scratch.c](../../../test/scratch.c) - the scratch folders the file and store tests write into
 - [scratch.h](../../../test/scratch.h) - those scratch helpers
 - [sha256_test.c](../../../test/sha256_test.c) - SHA-256 against the FIPS vectors

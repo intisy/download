@@ -130,7 +130,7 @@ static void a_proxied_request_to_loopback_is_refused_unsent(void) {
     if (proxy == NULL || target == NULL) {
         return;
     }
-    const char *hosts[] = {"127.0.0.1", "localhost", "LocalHost"};
+    const char *hosts[] = {"127.0.0.1", "localhost", "LocalHost", "[::1]"};
     for (size_t index = 0; index < sizeof hosts / sizeof hosts[0]; index++) {
         char url[128];
         char proxy_url[64];

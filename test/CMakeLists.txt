@@ -16,6 +16,8 @@ download_test(sha256_test download)
 
 download_test(shipped_test download http_fixture.c)
 
+download_test(request_test download)
+
 download_test(transport_test download_test_hooks http_fixture.c)
 if(NOT WIN32)
     add_library(fake_curl MODULE fake_curl.c)

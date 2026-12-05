@@ -572,11 +572,6 @@ static int is_supported(const curl_api *api, transfer *state) {
     return 0;
 }
 
-/** Whether a redirect target may be taken: https, or the hook's plain http when no proxy carries the request. */
-static int may_follow(const transfer *state, const char *url) {
-    return state->request.proxy == NULL ? download_is_network_url(url) : download_is_https_url(url);
-}
-
 static void take_hops(const curl_api *api, transfer *state) {
     origin first;
     if (!origin_of(state->request.url, &first)) {
@@ -596,7 +591,7 @@ static void take_hops(const curl_api *api, transfer *state) {
         if (outcome == HOP_SETTLED) {
             return;
         }
-        if (!may_follow(state, current_url)) {
+        if (!download_may_follow(&state->request, current_url)) {
             download_release(current_url);
             download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s redirected to a url it may not follow",
                             state->request.url);

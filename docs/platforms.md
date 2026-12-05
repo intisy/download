@@ -38,8 +38,8 @@ pausing 700 ms between parts, the first part reached the sink well before the la
 - **WinHTTP's receive timeout fires on a grid of about four seconds**: an idle timeout of 300 ms, 600 ms, 1.2 s or
   2.4 s ended the stream at 3.98 s, and 5 s at 7.97 s. So the idle deadline is a thread pool timer re-armed on every
   chunk, and the overall deadline another, each closing the request handle, which is how a synchronous WinHTTP call is
-  cancelled; after the change the same probes ended within 50 ms of their deadline. A stopped token closes the handle
-  the same way.
+  cancelled; after the change the same probes ended 4 to 47 ms after their deadline (the first, which carried the
+  process's start, 247 ms after). A stopped token closes the handle the same way.
 - **libcurl has no idle option** (its low-speed limit is an average over seconds), so the idle deadline and the token
   are checked in the transfer-info callback, which libcurl calls at least once a second while it waits and on every
   read while bytes flow. A stop therefore lands within about a second on libcurl and at once on WinHTTP.

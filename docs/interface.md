@@ -63,7 +63,7 @@ caller cares about: naula's rate-limit headers, `Retry-After` and a provider's q
 when given. The library opens a CONNECT tunnel through it and runs TLS to the target end to end inside it, so the
 proxy sees the target's host and port and nothing else: no header, no path, no byte of the body. A proxy that refuses
 the tunnel is REFUSED naming its status, never a fallback to plain proxying or a direct connection. A proxied request
-to this machine's loopback (localhost, 127.x.x.x, [::1]) is refused unsent, since WinHTTP goes to loopback directly
+to this machine's loopback (localhost, 127.x.x.x, [::1]) is refused unsent, and so is a redirect to one, since WinHTTP goes to loopback directly
 whatever proxy it is given (see [platforms.md](platforms.md)). Which proxy a request uses is the caller's decision.
 With no proxy named the system's own applies: WinHTTP's settings, or libcurl's `HTTPS_PROXY` and `NO_PROXY`; a proxy
 the environment names is held to the same tunnel rules.

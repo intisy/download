@@ -26,6 +26,12 @@ int download_url_origin(const char *url, char *host, size_t host_capacity, unsig
 /** Whether host names this machine's loopback: localhost, a name under it, 127.x.x.x, [::1] or 0.0.0.0. */
 int download_is_loopback_host(const char *host);
 
+/**
+ * Whether url may be taken by this request, first or after a redirect: https, or the hook's http when no proxy is
+ * named; through a proxy, https to a host that is not loopback.
+ */
+int download_may_follow(const download_request *request, const char *url);
+
 /** The connect deadline: the request's own, 15 seconds when it names none, never past the overall deadline. */
 unsigned download_connect_milliseconds(const download_request *request);
 

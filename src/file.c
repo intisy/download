@@ -2,6 +2,7 @@
 #include "file_internal.h"
 #include "file_system.h"
 #include "memory_internal.h"
+#include "request.h"
 #include "transport.h"
 
 #include <stdio.h>
@@ -47,6 +48,7 @@ static int is_absolute(const char *path) {
 typedef struct partial_file {
     char *path;
     FILE *file;
+    int moved;
 } partial_file;
 
 static transfer_stop write_bytes(void *context, const uint8_t *bytes, size_t length) {
@@ -59,22 +61,61 @@ static void refuse_unwritable(download_answer *answer, const char *destination) 
     answer->outcome = DOWNLOAD_UNWRITABLE;
 }
 
-/** Opens the partial file beside destination, named per process and per call; 0 with the answer settled when not. */
+/** Names the partial file beside destination per process, per call and by a random part; 0 with no random part. */
+static int name_with_random_part(const char *destination, char *path, size_t size) {
+    char random[17];
+    if (!download_random_text(random)) {
+        return 0;
+    }
+    snprintf(path, size, "%s.partial-%lu-%lu-%s", destination, download_process_id(), download_next_number(), random);
+    return 1;
+}
+
+#ifdef DOWNLOAD_TEST_HOOKS
+static const char *fixed_partial_suffix;
+
+void download_use_partial_suffix(const char *suffix) {
+    fixed_partial_suffix = suffix;
+}
+
+static int name_partial(const char *destination, char *path, size_t size) {
+    if (fixed_partial_suffix == NULL) {
+        return name_with_random_part(destination, path, size);
+    }
+    snprintf(path, size, "%s.partial-%s", destination, fixed_partial_suffix);
+    return 1;
+}
+#else
+/** @implNote The random part means no other program can name the partial file in advance and plant something there. */
+static int name_partial(const char *destination, char *path, size_t size) {
+    return name_with_random_part(destination, path, size);
+}
+#endif
+
+/**
+ * Creates the partial file beside destination; 0 with the answer settled when it cannot be.
+ *
+ * @implNote Created only where nothing stands, never through a link at its name, and readable by its owner alone: a
+ * link planted at the name would otherwise carry the body into whatever file it names, a refused hash or not.
+ */
 static int open_partial(const char *destination, partial_file *partial, download_answer *answer) {
-    size_t size = strlen(destination) + 48;
+    size_t size = strlen(destination) + 80;
     partial->file = NULL;
+    partial->moved = 0;
     partial->path = download_allocate(size);
     if (partial->path == NULL) {
         download_out_of_memory(answer);
         return 0;
     }
-    snprintf(partial->path, size, "%s.partial-%lu-%lu", destination, download_process_id(), download_next_number());
-    int made = download_make_parent_folders(destination);
+    int named = name_partial(destination, partial->path, size);
+    int made = named ? download_make_parent_folders(destination) : 0;
     int out_of_memory = made < 0;
-    partial->file = made > 0 ? download_open_file(partial->path, 1, &out_of_memory) : NULL;
+    partial->file = made > 0 ? download_create_file(partial->path, &out_of_memory) : NULL;
     if (partial->file != NULL) {
         return 1;
     }
+    download_release(partial->path);
+    partial->path = NULL;
     if (out_of_memory) {
         download_out_of_memory(answer);
     } else {
@@ -83,21 +124,22 @@ static int open_partial(const char *destination, partial_file *partial, download
     return 0;
 }
 
-static void discard_partial(partial_file *partial) {
+/** Closes and removes the partial file unless it was moved into place; -1 when memory ran out removing it. */
+static int discard_partial(partial_file *partial) {
     if (partial->file != NULL) {
         fclose(partial->file);
         partial->file = NULL;
     }
-    if (partial->path != NULL) {
-        download_remove_file(partial->path);
-    }
+    int removed = partial->path == NULL || partial->moved ? 1 : download_remove_file(partial->path);
     download_release(partial->path);
     partial->path = NULL;
+    return removed;
 }
 
 /** Moves the verified partial file over destination; 1 when it stands there, -1 when memory ran out, 0 otherwise. */
 static int move_into_place(partial_file *partial, const char *destination, const char *sha256) {
     int moved = download_move_over(partial->path, destination);
+    partial->moved = moved > 0;
     if (moved != 0) {
         return moved;
     }
@@ -140,12 +182,14 @@ static void settle(const download_request *request, partial_file *partial, const
         download_refuse(answer, "send the etag or last_modified the last stored answer carried, or neither",
                         "%s answered 304 to a request that carried no etag or last_modified", request->url);
     }
-    discard_partial(partial);
+    if (discard_partial(partial) < 0) {
+        download_out_of_memory(answer);
+    }
 }
 
 static int is_usable_order(const download_request *request, const char *destination, const char *sha256,
                            download_answer *answer) {
-    if (request == NULL || request->size < sizeof *request) {
+    if (request == NULL || request->size < DOWNLOAD_REQUEST_FIRST_SHAPE) {
         download_refuse(answer, "send a request whose size covers its first shape",
                         "the request is smaller than its first shape");
         return 0;

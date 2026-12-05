@@ -88,6 +88,18 @@ void transfer_settle_timed_out(transfer *state, download_cut cut);
 /** Writes the count and the hash into the answer, once the transfer is settled. */
 void transfer_finish(transfer *state);
 
+/** The answer a caller built before any member was appended to it; a smaller one is refused. */
+#define DOWNLOAD_ANSWER_FIRST_SHAPE (offsetof(download_answer, already_stored) + sizeof(int))
+
+/** The stream a caller built before any member was appended to it; a smaller one is refused. */
+#define DOWNLOAD_STREAM_FIRST_SHAPE (offsetof(download_stream, end) + sizeof(((download_stream *)0)->end))
+
+/**
+ * Reads a request of any shape from its first one on into the full one: the members its size covers, copied, and the
+ * members appended since, zero. A request is never read past its size.
+ */
+void download_read_request(const download_request *request, download_request *full);
+
 /** Empties an answer whose size covers its first shape, leaving it REFUSED until settled; 0 for a smaller one. */
 int download_answer_start(download_answer *answer);
 

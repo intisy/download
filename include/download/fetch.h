@@ -23,22 +23,25 @@ extern "C" {
 #define DOWNLOAD_PUBLISHED_FIX "check that the server still publishes this url"
 
 /**
- * One request. `url` is https only. `method` NULL is GET, otherwise 1 to 16 capital letters; a GET carries no body.
- * `body` with `body_length` and `content_type` are what a write sends. `header_lines`, NULL-terminated whole
- * `Name: value` lines, are sent on every hop. `authorization` is the whole value of an Authorization header. `etag`
- * and `last_modified` are validators a previous answer carried. `deadline_milliseconds` bounds the whole transfer,
- * `idle_milliseconds` the wait for any next byte, and `connect_milliseconds` the connection (0 is 15 seconds, never
- * past the deadline); 0 sets none for the first two, and at least one of them must be set. `limited` with
- * `byte_limit` bounds the body. `response_header_names`, NULL-terminated, are the headers the answer carries by name.
- * `proxy`, an `http://host:port`, carries the request through a CONNECT tunnel, with `proxy_user` and
- * `proxy_password` sent as Basic credentials when given. `cancel`, when not NULL, stops the transfer from another
- * thread.
+ * One request. `url` is https only. `method` NULL is GET, otherwise 1 to 16 capital letters; a GET carries no body,
+ * and a HEAD answer is taken without one. `body` with `body_length` and `content_type` are what a write sends.
+ * `header_lines`, NULL-terminated whole `Name: value` lines, are sent on every hop, so they may not carry
+ * Authorization, Proxy-Authorization or Cookie. `authorization` is the whole value of an Authorization header.
+ * `etag` and `last_modified` are validators a previous answer carried. `deadline_milliseconds` bounds the whole
+ * transfer, `idle_milliseconds` the wait for any next byte, and `connect_milliseconds` the connection (0 is 15
+ * seconds, never past the deadline); 0 sets none for the first two, at least one of them must be set, and none may
+ * pass INT_MAX. `limited` with `byte_limit` bounds the body. `response_header_names`, NULL-terminated, are the headers
+ * the answer carries by name. `proxy`, an `http://host:port` whose host is a name or a literal address, carries the
+ * request through a CONNECT tunnel, with `proxy_user` and `proxy_password` sent as Basic credentials when given.
+ * `cancel`, when not NULL, stops the transfer from another thread. The first shape ends at `cancel`.
+ * `secret_header_lines`, appended after it, are whole lines held to the rule `authorization` is held to: an API key
+ * belongs there, never in `header_lines`.
  *
  * @implNote A request whose method is not GET is never redirected: a 3xx answers STATUS, so a body is never sent to an
- * address the caller did not name. Authorization reaches only the host and port the url names, never a host a
- * redirect leads to. A header value holding a line break is refused before anything is sent. TLS is always verified
- * against the system's trust store. A request naming a proxy never goes around it: a proxy that refuses the tunnel is
- * REFUSED, and nothing is sent directly or as plain proxying.
+ * address the caller did not name. `authorization` and `secret_header_lines` reach only the scheme, host and port the
+ * url names, never a hop a redirect leads elsewhere. A header value or url holding a line break is refused before
+ * anything is sent. TLS is always verified against the system's trust store. A request naming a proxy never goes
+ * around it: a proxy that refuses the tunnel is REFUSED, and nothing is sent directly or as plain proxying.
  */
 typedef struct download_request {
     uint32_t size;
@@ -61,6 +64,7 @@ typedef struct download_request {
     const char *proxy_user;
     const char *proxy_password;
     download_cancel *cancel;
+    const char *const *secret_header_lines;
 } download_request;
 
 typedef enum download_outcome {

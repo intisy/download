@@ -22,14 +22,14 @@ endfunction()
 
 if(WIN32)
     set(download_platform_sources src/transport_windows.c src/file_system_windows.c)
-    set(download_platform_libraries Winhttp Shlwapi Crypt32)
+    set(download_platform_libraries Winhttp Shlwapi Crypt32 Bcrypt)
 else()
     find_package(Threads REQUIRED)
     set(download_platform_sources src/transport_curl.c src/file_system_posix.c)
     set(download_platform_libraries ${CMAKE_DL_LIBS} Threads::Threads)
 endif()
-set(download_sources src/memory.c src/sha256.c src/cancel.c src/request.c src/transfer.c src/fetch.c src/file.c
-    src/store.c ${download_platform_sources})
+set(download_sources src/memory.c src/sha256.c src/text.c src/address.c src/url.c src/cancel.c src/request.c
+    src/transfer.c src/fetch.c src/file.c src/store.c ${download_platform_sources})
 
 function(download_library name)
     target_include_directories(${name} PUBLIC include PRIVATE src)
@@ -41,17 +41,16 @@ endfunction()
 add_library(download STATIC ${download_sources})
 download_library(download)
 
-# The same sources with the test hooks compiled in: plain http, failing allocations, a stand-in libcurl. Only a
-# test links it; the shipped library carries none of those symbols.
-add_library(download_test_hooks STATIC EXCLUDE_FROM_ALL ${download_sources})
-download_library(download_test_hooks)
-target_compile_definitions(download_test_hooks PUBLIC DOWNLOAD_TEST_HOOKS)
-
 include(GNUInstallDirs)
 install(TARGETS download ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(DIRECTORY include/download DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
+# The same sources with the test hooks compiled in: plain http, failing allocations, a stand-in libcurl, a fixed partial
+# name. Defined only when the tests are built, so no other build can link it in place of the shipped library.
 if(DOWNLOAD_TESTS)
+    add_library(download_test_hooks STATIC EXCLUDE_FROM_ALL ${download_sources})
+    download_library(download_test_hooks)
+    target_compile_definitions(download_test_hooks PUBLIC DOWNLOAD_TEST_HOOKS)
     enable_testing()
     add_subdirectory(test)
 endif()

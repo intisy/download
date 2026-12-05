@@ -1,0 +1,115 @@
+#include "url.h"
+#include "request.h"
+#include "text.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+static int holds_only_url_bytes(const char *url) {
+    for (const unsigned char *at = (const unsigned char *)url; *at != 0; at++) {
+        if (*at <= 0x20 || *at == 0x7f || *at == '\\') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/** The port after a colon: 1 to 5 digits naming 1 to 65535, ending the authority; 0 for anything else. */
+static unsigned read_port(const char *digits, size_t length) {
+    if (length == 0 || length > 5 || strspn(digits, "0123456789") < length) {
+        return 0;
+    }
+    unsigned long value = strtoul(digits, NULL, 10);
+    return value <= 65535 ? (unsigned)value : 0;
+}
+
+static int read_scheme(const char *url, download_origin *origin, const char **authority) {
+    if (download_starts_with_ignoring_case(url, "https://")) {
+        strcpy(origin->scheme, "https");
+        *authority = url + 8;
+        origin->port = 443;
+        return 1;
+    }
+    if (download_starts_with_ignoring_case(url, "http://")) {
+        strcpy(origin->scheme, "http");
+        *authority = url + 7;
+        origin->port = 80;
+        return 1;
+    }
+    return 0;
+}
+
+/** Where the host ends inside an authority of length bytes: after the bracket of an IPv6 literal, else at a colon. */
+static size_t host_length(const char *authority, size_t length) {
+    if (authority[0] == '[') {
+        const char *closing = memchr(authority, ']', length);
+        return closing == NULL ? length : (size_t)(closing - authority) + 1;
+    }
+    const char *colon = memchr(authority, ':', length);
+    return colon == NULL ? length : (size_t)(colon - authority);
+}
+
+int download_url_origin(const char *url, download_origin *origin) {
+    const char *authority;
+    memset(origin, 0, sizeof *origin);
+    if (url == NULL || !holds_only_url_bytes(url) || !read_scheme(url, origin, &authority)) {
+        return 0;
+    }
+    size_t length = strcspn(authority, "/?#");
+    if (memchr(authority, '@', length) != NULL) {
+        return 0;
+    }
+    size_t host = host_length(authority, length);
+    if (host == 0 || host >= sizeof origin->host) {
+        return 0;
+    }
+    memcpy(origin->host, authority, host);
+    origin->host[host] = 0;
+    origin->address = download_read_host(origin->host, host, 1);
+    if (origin->address.kind == HOST_INVALID) {
+        return 0;
+    }
+    if (host < length) {
+        if (authority[host] != ':') {
+            return 0;
+        }
+        origin->port = read_port(authority + host + 1, length - host - 1);
+    }
+    return origin->port != 0;
+}
+
+static int same_host(const download_origin *first, const download_origin *other) {
+    if (first->address.kind != other->address.kind) {
+        return 0;
+    }
+    if (first->address.kind == HOST_NAME) {
+        return download_equal_ignoring_case(first->host, strlen(first->host), other->host);
+    }
+    return memcmp(first->address.bytes, other->address.bytes, sizeof first->address.bytes) == 0;
+}
+
+int download_same_origin(const char *first, const char *other) {
+    download_origin first_origin;
+    download_origin other_origin;
+    return download_url_origin(first, &first_origin) && download_url_origin(other, &other_origin) &&
+           strcmp(first_origin.scheme, other_origin.scheme) == 0 && first_origin.port == other_origin.port &&
+           same_host(&first_origin, &other_origin);
+}
+
+int download_url_is_loopback(const char *url) {
+    download_origin origin;
+    return download_url_origin(url, &origin) &&
+           download_is_loopback(&origin.address, origin.host, strlen(origin.host));
+}
+
+int download_may_follow(const download_request *request, const char *from, const char *url) {
+    download_origin origin;
+    if (!download_url_origin(url, &origin)) {
+        return 0;
+    }
+    int scheme_allowed = request->proxy == NULL ? download_is_network_url(url) : download_is_https_url(url);
+    if (!scheme_allowed || !download_url_is_loopback(url)) {
+        return scheme_allowed;
+    }
+    return request->proxy == NULL && (from == NULL || download_url_is_loopback(from));
+}

@@ -17,6 +17,9 @@ void download_fail_allocation_at(uint64_t attempt);
 
 uint64_t download_allocation_attempts(void);
 
+/** Names every partial file `<destination>.partial-<suffix>`, so a test can plant a link at that name; NULL restores it. */
+void download_use_partial_suffix(const char *suffix);
+
 #if defined(_WIN32)
 /**
  * Closes each request's handle as the deadline would, at point: DOWNLOAD_CLOSE_AFTER_RECEIVE once the answer's head
@@ -26,6 +29,14 @@ void download_windows_close_at(int point);
 
 #define DOWNLOAD_CLOSE_AFTER_RECEIVE 1
 #define DOWNLOAD_CLOSE_AFTER_EXCHANGE 2
+
+#include <wchar.h>
+
+/**
+ * Stands in for the proxy the system's settings would name, for a request that names none: host_and_port, as WinHTTP
+ * reads a named proxy; NULL restores the system's own.
+ */
+void download_windows_use_system_proxy(const wchar_t *host_and_port);
 #else
 /** Forgets any loaded libcurl and makes the next fetch open library_name instead of the platform's own; NULL restores it. */
 void download_curl_use_library(const char *library_name);

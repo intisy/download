@@ -1,0 +1,38 @@
+#ifndef DOWNLOAD_URL_H
+#define DOWNLOAD_URL_H
+
+#include "address.h"
+#include "download/fetch.h"
+
+#define DOWNLOAD_HOST_LIMIT 256
+
+/** What decides whether two urls are one origin: the scheme, the host as written and as read, and the port. */
+typedef struct download_origin {
+    char scheme[8];
+    char host[DOWNLOAD_HOST_LIMIT];
+    host_address address;
+    unsigned port;
+} download_origin;
+
+/**
+ * Reads url's origin; 0 when url is not one the library takes at all: a scheme other than http or https, a blank, a
+ * control character or a backslash anywhere, credentials before the host, a host download_read_host refuses, or a port
+ * outside 1 to 65535. The scheme's own port stands in when the url names none.
+ */
+int download_url_origin(const char *url, download_origin *origin);
+
+/** Whether two urls share scheme, host and port, a name compared with A to Z folded and an address by its bytes. */
+int download_same_origin(const char *first, const char *other);
+
+/** Whether url names this machine's loopback, however its host is spelled. */
+int download_url_is_loopback(const char *url);
+
+/**
+ * Whether request may take url, as its first (from NULL) or after a redirect from `from`: a usable https url, or the
+ * test hook's http when no proxy is named. A loopback url is never taken through a named proxy, which WinHTTP would go
+ * around, and never after a redirect from a host that is not loopback, so a remote server cannot make the client read
+ * a local service.
+ */
+int download_may_follow(const download_request *request, const char *from, const char *url);
+
+#endif

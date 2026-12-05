@@ -16,6 +16,15 @@ download_test(sha256_test download)
 
 download_test(shipped_test download http_fixture.c)
 
+# Links a call to a test hook against the shipped library, which must fail on that very symbol: a shipped library
+# carrying the hooks would link, and this test would fail.
+add_executable(shipped_hook_probe EXCLUDE_FROM_ALL shipped_hook_probe.c)
+target_link_libraries(shipped_hook_probe PRIVATE download)
+add_test(NAME shipped_carries_no_test_hook
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target shipped_hook_probe --config $<CONFIG>)
+set_tests_properties(shipped_carries_no_test_hook PROPERTIES PASS_REGULAR_EXPRESSION "download_allow_plain_http"
+    TIMEOUT 300)
+
 download_test(request_test download)
 
 download_test(transport_test download_test_hooks http_fixture.c)
@@ -29,7 +38,12 @@ download_test(stream_test download_test_hooks http_fixture.c)
 
 download_test(proxy_test download http_fixture.c)
 
-download_test(memory_test download_test_hooks http_fixture.c)
+if(WIN32)
+    download_test(system_proxy_test download_test_hooks http_fixture.c)
+endif()
+
+download_test(memory_test download_test_hooks http_fixture.c scratch.c)
+target_compile_definitions(memory_test PRIVATE DOWNLOAD_TEST_SCRATCH="${CMAKE_CURRENT_BINARY_DIR}")
 
 download_test(file_test download_test_hooks http_fixture.c scratch.c)
 target_compile_definitions(file_test PRIVATE DOWNLOAD_TEST_SCRATCH="${CMAKE_CURRENT_BINARY_DIR}")

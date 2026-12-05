@@ -1,10 +1,14 @@
 #include "file_system.h"
 #include "memory_internal.h"
 
+#include <fcntl.h>
+#include <io.h>
+#include <stdint.h>
 #include <string.h>
 #include <wchar.h>
 
 #include <windows.h>
+#include <bcrypt.h>
 
 #define LOCK_POLL_MILLISECONDS 25u
 
@@ -92,13 +96,53 @@ int download_move_over(const char *from, const char *to) {
     return moved ? 1 : (from_short || out_of_memory ? -1 : 0);
 }
 
-void download_remove_file(const char *path) {
+int download_remove_file(const char *path) {
     int out_of_memory;
     wchar_t *wide = wide_path(path, &out_of_memory);
-    if (wide != NULL) {
-        DeleteFileW(wide);
+    if (wide == NULL) {
+        return out_of_memory ? -1 : 0;
+    }
+    int removed = DeleteFileW(wide) || GetLastError() == ERROR_FILE_NOT_FOUND;
+    download_release(wide);
+    return removed;
+}
+
+FILE *download_create_file(const char *path, int *out_of_memory) {
+    wchar_t *wide = wide_path(path, out_of_memory);
+    if (wide == NULL) {
+        return NULL;
+    }
+    HANDLE handle = CreateFileW(wide, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_NEW,
+                                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    FILE *file = NULL;
+    if (handle != INVALID_HANDLE_VALUE) {
+        int descriptor = _open_osfhandle((intptr_t)handle, _O_WRONLY | _O_BINARY);
+        file = descriptor < 0 ? NULL : _fdopen(descriptor, "wb");
+        if (descriptor < 0) {
+            CloseHandle(handle);
+        } else if (file == NULL) {
+            _close(descriptor);
+        }
+        if (file == NULL) {
+            DeleteFileW(wide);
+        }
     }
     download_release(wide);
+    return file;
+}
+
+int download_random_text(char out[17]) {
+    static const char digits[] = "0123456789abcdef";
+    unsigned char bytes[8];
+    if (!BCRYPT_SUCCESS(BCryptGenRandom(NULL, bytes, sizeof bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG))) {
+        return 0;
+    }
+    for (size_t index = 0; index < sizeof bytes; index++) {
+        out[index * 2] = digits[bytes[index] >> 4];
+        out[index * 2 + 1] = digits[bytes[index] & 0x0f];
+    }
+    out[16] = 0;
+    return 1;
 }
 
 int download_file_exists(const char *path) {

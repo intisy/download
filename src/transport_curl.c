@@ -4,7 +4,9 @@
 #include "hooks.h"
 #include "memory_internal.h"
 #include "request.h"
+#include "text.h"
 #include "transport.h"
+#include "url.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -16,7 +18,6 @@
 #define ERROR_BUFFER_SIZE 256
 #define FIRST_SUPPORTED_VERSION 0x073600u
 #define OLD_LIBCURL_FIX "upgrade libcurl to 7.54 or later"
-#define HOST_LIMIT 256
 
 /**
  * @implNote The option, info and code numbers below, and the layout of struct curl_slist, are libcurl's public ABI
@@ -42,6 +43,7 @@ enum {
     CURLOPT_HEADERFUNCTION = 20079,
     CURLOPT_XFERINFOFUNCTION = 20219,
     CURLOPT_NOPROGRESS = 43,
+    CURLOPT_NOBODY = 44,
     CURLOPT_FOLLOWLOCATION = 52,
     CURLOPT_HTTPPROXYTUNNEL = 61,
     CURLOPT_NOSIGNAL = 99,
@@ -201,29 +203,6 @@ static const curl_api *load_api(int *out_of_memory) {
     return api;
 }
 
-/** A url's host and port, the scheme's own port when it names none, for telling one origin from another. */
-typedef struct origin {
-    char host[HOST_LIMIT];
-    unsigned port;
-} origin;
-
-static int origin_of(const char *url, origin *found) {
-    return download_url_origin(url, found->host, sizeof found->host, &found->port);
-}
-
-static int same_origin(const origin *first, const char *url) {
-    origin other;
-    if (!origin_of(url, &other) || other.port != first->port || strlen(other.host) != strlen(first->host)) {
-        return 0;
-    }
-    for (size_t index = 0; first->host[index] != 0; index++) {
-        if ((first->host[index] | 0x20) != (other.host[index] | 0x20)) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
 /** One hop's exchange: the transfer it feeds, whether its answer is a redirect to follow, and when a byte last came. */
 typedef struct hop {
     const curl_api *api;
@@ -241,15 +220,7 @@ static int is_redirect(long status) {
 
 static int name_is(const char *line, size_t length, const char *name) {
     size_t name_length = strlen(name);
-    if (length <= name_length || line[name_length] != ':') {
-        return 0;
-    }
-    for (size_t index = 0; index < name_length; index++) {
-        if ((line[index] | 0x20) != name[index]) {
-            return 0;
-        }
-    }
-    return 1;
+    return length > name_length && line[name_length] == ':' && download_equal_ignoring_case(line, name_length, name);
 }
 
 /** At the end of a head: a 1xx waits for the next, a redirect to follow is noted, any other is the final head. */
@@ -278,10 +249,17 @@ static int keep_line(hop *current, const char *line, size_t length) {
     return 0;
 }
 
+/**
+ * @implNote libcurl hands a chunked answer's trailers, and the blank line ending them, to this callback too; once the
+ * final head is taken they are ignored, so a trailer can neither declare a length nor answer an asked header.
+ */
 static size_t take_header(char *line, size_t size, size_t count, void *context) {
     hop *current = context;
     size_t length = size * count;
     current->last_activity = download_now_milliseconds();
+    if (current->state->head_taken) {
+        return length;
+    }
     if (length >= 5 && strncmp(line, "HTTP/", 5) == 0) {
         const char *space = memchr(line, ' ', length);
         transfer_begin_response(current->state, space == NULL ? 0 : strtol(space + 1, NULL, 10));
@@ -375,6 +353,10 @@ static curl_slist *request_headers(const curl_api *api, const hop *current, int 
     for (size_t index = 0; request->header_lines != NULL && request->header_lines[index] != NULL && *built; index++) {
         *built = append_header(api, &headers, "", request->header_lines[index]);
     }
+    const char *const *secret = current->is_authorized ? request->secret_header_lines : NULL;
+    for (size_t index = 0; secret != NULL && secret[index] != NULL && *built; index++) {
+        *built = append_header(api, &headers, "", secret[index]);
+    }
     return headers;
 }
 
@@ -383,6 +365,9 @@ static curl_slist *request_headers(const curl_api *api, const hop *current, int 
  * text, and an empty body is still sent as one so the request carries a Content-Length of 0.
  */
 static int configure_write(const curl_api *api, curl_handle *curl, const download_request *request) {
+    if (download_request_is_head(request)) {
+        return api->easy_setopt(curl, CURLOPT_NOBODY, 1L) == CURLE_OK;
+    }
     curl_off_t length = (curl_off_t)request->body_length;
     const char *bytes = request->body_length == 0 ? "" : (const char *)request->body;
     return api->easy_setopt(curl, CURLOPT_CUSTOMREQUEST, download_request_method(request)) == CURLE_OK &&
@@ -573,25 +558,20 @@ static int is_supported(const curl_api *api, transfer *state) {
 }
 
 static void take_hops(const curl_api *api, transfer *state) {
-    origin first;
-    if (!origin_of(state->request.url, &first)) {
-        download_refuse(state->answer, "name the file by a complete https url", "%s is not a usable https url",
-                        state->request.url);
-        return;
-    }
     unsigned long long started = download_now_milliseconds();
     char *current_url = NULL;
     for (int hop_index = 0; hop_index <= DOWNLOAD_MAXIMUM_REDIRECTS; hop_index++) {
         const char *url = current_url != NULL ? current_url : state->request.url;
-        hop current = {api, state, url, same_origin(&first, url), 0, 0, 0};
+        hop current = {api, state, url, download_same_origin(state->request.url, url), 0, 0, 0};
         char *next = NULL;
         hop_outcome outcome = perform_hop(api, &current, started, &next);
+        int follows = outcome == HOP_REDIRECTED && download_may_follow(&state->request, url, next);
         download_release(current_url);
         current_url = next;
         if (outcome == HOP_SETTLED) {
             return;
         }
-        if (!download_may_follow(&state->request, current_url)) {
+        if (!follows) {
             download_release(current_url);
             download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s redirected to a url it may not follow",
                             state->request.url);

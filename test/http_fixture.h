@@ -14,7 +14,8 @@
  * HTTP_ROUTE_BODY_LENGTH sends the body's own, HTTP_ROUTE_UNTIL_CLOSE sends none and ends the body by closing,
  * HTTP_ROUTE_DRIP sends the body's own and the whole answer one byte at a time with stall_milliseconds between bytes,
  * HTTP_ROUTE_CHUNKED sends `parts` in chunked encoding with stall_milliseconds before each part after the first, and
- * any larger number makes the answer end early, as a connection cut mid-body does. Otherwise stall_milliseconds is a
+ * any larger number makes the answer end early, as a connection cut mid-body does. A chunked answer ends with
+ * `trailers`, whole header lines, when given. Otherwise stall_milliseconds is a
  * pause before the answer. A request whose If-None-Match equals etag, or whose If-Modified-Since equals
  * last_modified, is answered 304. A route with an answer_limit above zero answers that many requests and is then
  * skipped, so a later route with the same path answers next.
@@ -31,6 +32,7 @@ typedef struct http_route {
     unsigned stall_milliseconds;
     unsigned answer_limit;
     const char *const *parts;
+    const char *trailers;
 } http_route;
 
 /** How a proxy fixture answers a CONNECT. */
@@ -45,6 +47,9 @@ typedef struct http_fixture http_fixture;
 
 /** A loopback HTTP/1.1 server on its own thread, one connection at a time, closing each after one answer. */
 http_fixture *http_fixture_start(const http_route *routes, size_t count);
+
+/** The same server on [::1]; NULL where this machine has no IPv6 loopback. */
+http_fixture *http_fixture_start_ipv6(const http_route *routes, size_t count);
 
 /**
  * A loopback proxy recording every request head. REFUSES answers 502. RECORDS_TUNNEL answers 200 and then records

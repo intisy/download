@@ -4,14 +4,22 @@
 #include "check.h"
 #include "request.h"
 #include "request_support.h"
+#include "url.h"
 
 static void expect_origin(const char *url, const char *host, unsigned port) {
-    char found[256];
-    unsigned found_port = 0;
-    CHECK(download_url_origin(url, found, sizeof found, &found_port));
-    check_text(found, host, url);
-    if (found_port != port) {
-        fprintf(stderr, "%s: expected port %u, got %u\n", url, port, found_port);
+    download_origin origin;
+    CHECK(download_url_origin(url, &origin));
+    check_text(origin.host, host, url);
+    if (origin.port != port) {
+        fprintf(stderr, "%s: expected port %u, got %u\n", url, port, origin.port);
+        check_failures++;
+    }
+}
+
+static void expect_no_origin(const char *url) {
+    download_origin origin;
+    if (download_url_origin(url, &origin)) {
+        fprintf(stderr, "%s should not be a usable url\n", url);
         check_failures++;
     }
 }
@@ -20,50 +28,102 @@ static void an_origin_is_the_host_and_port_a_url_names(void) {
     expect_origin("https://Example.org/path?query#fragment", "Example.org", 443);
     expect_origin("https://example.org:8443/path", "example.org", 8443);
     expect_origin("http://example.org/", "example.org", 80);
-    expect_origin("https://user:secret@example.org:9000/x", "example.org", 9000);
     expect_origin("https://[::1]:8443/x", "[::1]", 8443);
     expect_origin("https://[2001:db8::1]/x", "[2001:db8::1]", 443);
-    char host[8];
-    unsigned port;
-    CHECK(!download_url_origin("no scheme here", host, sizeof host, &port));
-    CHECK(!download_url_origin("https://a-host-longer-than-eight/x", host, sizeof host, &port));
+    expect_origin("https://127.0.0.1/x", "127.0.0.1", 443);
 }
 
-static void loopback_is_every_name_for_this_machine(void) {
-    const char *loopback[] = {"localhost", "LOCALHOST", "localhost.", "api.localhost", "127.0.0.1", "127.8.9.10",
-                              "[::1]",     "::1",       "[::ffff:127.0.0.1]", "0.0.0.0"};
-    const char *elsewhere[] = {"localhost.example.org", "example.org", "128.0.0.1", "[2001:db8::1]", "10.0.0.1"};
+static void a_url_the_library_does_not_take_has_no_origin(void) {
+    const char *urls[] = {"no scheme here", "ftp://example.org/", "https://user:secret@example.org:9000/x",
+                          "https://example.org/a b", "https://example.org/a\r\nX: y", "https://example.org/\x7f",
+                          "https://127.0.0.1\\@example.com/", "https://2130706433/", "https://0x7f000001/",
+                          "https://0177.0.0.1/", "https://0/", "https://127.1/", "https://[::1/", "https://[zz::1]/",
+                          "https://example.org:0/", "https://example.org:65536/", "https://example.org:/",
+                          "https://exa_mple.org/", "https:///path", "https://a..b/"};
+    for (size_t index = 0; index < sizeof urls / sizeof urls[0]; index++) {
+        expect_no_origin(urls[index]);
+    }
+}
+
+static void expect_loopback(const char *url, int expected) {
+    if (download_url_is_loopback(url) != expected) {
+        fprintf(stderr, "%s should %sbe loopback\n", url, expected ? "" : "not ");
+        check_failures++;
+    }
+}
+
+static void loopback_is_every_spelling_of_this_machine(void) {
+    const char *loopback[] = {"https://localhost/", "https://LOCALHOST/", "https://localhost./", "https://api.localhost/",
+                              "https://127.0.0.1/", "https://127.8.9.10/", "https://0.0.0.0/", "https://[::1]/",
+                              "https://[0:0:0:0:0:0:0:1]/", "https://[0::1]/", "https://[::0:1]/", "https://[::]/",
+                              "https://[::ffff:7f00:1]/", "https://[::ffff:127.0.0.1]/", "https://[::127.0.0.1]/",
+                              "https://[0:0:0:0:0:ffff:7f00:1]/"};
+    const char *elsewhere[] = {"https://localhost.example.org/", "https://example.org/", "https://128.0.0.1/",
+                               "https://[2001:db8::1]/", "https://10.0.0.1/", "https://[::ffff:8.8.8.8]/",
+                               "https://[::2]/"};
     for (size_t index = 0; index < sizeof loopback / sizeof loopback[0]; index++) {
-        if (!download_is_loopback_host(loopback[index])) {
-            fprintf(stderr, "%s should be loopback\n", loopback[index]);
-            check_failures++;
-        }
+        expect_loopback(loopback[index], 1);
     }
     for (size_t index = 0; index < sizeof elsewhere / sizeof elsewhere[0]; index++) {
-        if (download_is_loopback_host(elsewhere[index])) {
-            fprintf(stderr, "%s should not be loopback\n", elsewhere[index]);
-            check_failures++;
-        }
+        expect_loopback(elsewhere[index], 0);
     }
 }
 
-static void a_proxied_request_follows_only_https_to_another_machine(void) {
+/**
+ * Hosts are compared with A to Z folded and nothing else: CYRILLIC SMALL ER (D1 80) and CAPITAL OMEGA (D1 A0) differ in
+ * bit 0x20 of their second byte alone, and a fold of that bit would call two domains one origin.
+ */
+static void an_origin_folds_ascii_letters_only(void) {
+    CHECK(download_same_origin("https://Example.ORG/a", "https://example.org:443/b"));
+    CHECK(download_same_origin("https://[::1]/a", "https://[0:0:0:0:0:0:0:1]:443/b"));
+    CHECK(!download_same_origin("https://\xD1\x80" "ay.test/", "https://\xD1\xA0" "ay.test/"));
+    CHECK(!download_same_origin("https://\xE2\x84\xAA" "ey.test/", "https://key.test/"));
+    CHECK(!download_same_origin("https://example.org/", "http://example.org:443/"));
+    CHECK(!download_same_origin("https://example.org/", "https://example.org:8443/"));
+    CHECK(!download_same_origin("https://example.org/", "https://example.org.evil/"));
+}
+
+static void a_redirect_follows_only_where_the_request_may_go(void) {
     download_request direct = request_for("https://example.org/", 5000);
     download_request proxied = direct;
     proxied.proxy = "http://proxy.example.org:3128";
-    CHECK(download_may_follow(&direct, "https://example.org/next"));
-    CHECK(download_may_follow(&direct, "https://127.0.0.1/next"));
-    CHECK(!download_may_follow(&direct, "ftp://example.org/next"));
-    CHECK(download_may_follow(&proxied, "https://example.org/next"));
-    CHECK(!download_may_follow(&proxied, "https://127.0.0.1/next"));
-    CHECK(!download_may_follow(&proxied, "https://localhost:8443/next"));
-    CHECK(!download_may_follow(&proxied, "https://[::1]/next"));
-    CHECK(!download_may_follow(&proxied, "http://example.org/next"));
+    CHECK(download_may_follow(&direct, NULL, "https://example.org/next"));
+    CHECK(download_may_follow(&direct, NULL, "https://127.0.0.1/next"));
+    CHECK(download_may_follow(&direct, "https://127.0.0.1/", "https://localhost/next"));
+    CHECK(!download_may_follow(&direct, "https://example.org/", "https://127.0.0.1/next"));
+    CHECK(!download_may_follow(&direct, "https://example.org/", "https://[0::1]/next"));
+    CHECK(!download_may_follow(&direct, NULL, "ftp://example.org/next"));
+    CHECK(download_may_follow(&proxied, NULL, "https://example.org/next"));
+    CHECK(!download_may_follow(&proxied, NULL, "https://127.0.0.1/next"));
+    CHECK(!download_may_follow(&proxied, "https://127.0.0.1/", "https://localhost:8443/next"));
+    CHECK(!download_may_follow(&proxied, NULL, "https://[::0:1]/next"));
+    CHECK(!download_may_follow(&proxied, NULL, "http://example.org/next"));
+}
+
+static void a_proxy_host_is_a_name_or_an_address(void) {
+    char host[DOWNLOAD_HOST_LIMIT];
+    unsigned port = 0;
+    CHECK(download_split_proxy("http://proxy-1.example.org:3128", host, sizeof host, &port) && port == 3128);
+    CHECK(download_split_proxy("http://10.0.0.1:8080/", host, sizeof host, &port));
+    CHECK(download_split_proxy("http://[2001:db8::1]:8080", host, sizeof host, &port));
+    check_text(host, "[2001:db8::1]", "an IPv6 proxy host");
+    const char *refused[] = {"http://http=127.0.0.1:3128", "http://a;b:3128", "http://a b:3128", "http://a_b:3128",
+                             "http://0x7f000001:3128", ("http://\xD1\x80" "ay.test:3128"), "http://[::1:3128",
+                             "http://example.org", "http://example.org:0", "http://example.org:3128/path"};
+    for (size_t index = 0; index < sizeof refused / sizeof refused[0]; index++) {
+        if (download_split_proxy(refused[index], host, sizeof host, &port)) {
+            fprintf(stderr, "%s should not be a usable proxy\n", refused[index]);
+            check_failures++;
+        }
+    }
 }
 
 int main(void) {
     an_origin_is_the_host_and_port_a_url_names();
-    loopback_is_every_name_for_this_machine();
-    a_proxied_request_follows_only_https_to_another_machine();
+    a_url_the_library_does_not_take_has_no_origin();
+    loopback_is_every_spelling_of_this_machine();
+    an_origin_folds_ascii_letters_only();
+    a_redirect_follows_only_where_the_request_may_go();
+    a_proxy_host_is_a_name_or_an_address();
     return check_summary("request_test");
 }

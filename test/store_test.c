@@ -13,7 +13,9 @@
 #include "hooks.h"
 #include "http_fixture.h"
 #include "request_support.h"
+#include "file_system.h"
 #include "scratch.h"
+#include "thread_support.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -146,6 +148,48 @@ static void a_stored_file_holding_other_bytes_is_removed_when_found(const char *
     CHECK(!scratch_file_exists(path));
 }
 
+typedef struct finding {
+    const char *store;
+    download_store_lookup found;
+} finding;
+
+static void find_in_store(void *argument) {
+    finding *search = argument;
+    char *path = NULL;
+    search->found = download_store_find(search->store, body_sha256, &path);
+    download_release(path);
+}
+
+/**
+ * A holder of the hash's lock is about to rename the verified file over a stale one; a find meeting the stale bytes
+ * meanwhile waits for the lock and judges the file again, so it never deletes what the holder has just placed.
+ */
+static void a_find_meeting_other_bytes_under_a_held_lock_waits_and_keeps_the_verified_file(const char *store) {
+    char locks[1200];
+    char lock_path[1300];
+    char path[1200];
+    snprintf(locks, sizeof locks, "%s/locks", store);
+    snprintf(lock_path, sizeof lock_path, "%s/%s", locks, body_sha256);
+    snprintf(path, sizeof path, "%s/%s", store, body_sha256);
+    CHECK(download_make_folders(locks) == 1);
+    download_file_lock *lock = NULL;
+    CHECK(download_lock_file(lock_path, 1000, &lock) == LOCK_HELD);
+    CHECK(scratch_write(path, "stale", 5));
+    finding search = {store, DOWNLOAD_STORE_UNREADABLE};
+    test_thread_start start = {find_in_store, &search};
+    test_thread thread;
+    CHECK(test_thread_run(&thread, &start));
+    http_pause(500);
+    CHECK(scratch_write(path, body, BODY_LENGTH));
+    download_unlock_file(lock);
+    test_thread_join(thread);
+    if (search.found != DOWNLOAD_STORE_PRESENT) {
+        fprintf(stderr, "a find under a held lock answered %d\n", (int)search.found);
+    }
+    CHECK(search.found == DOWNLOAD_STORE_PRESENT);
+    CHECK(scratch_file_exists(path));
+}
+
 static void a_store_finds_what_it_holds_by_hash(const char *store) {
     char *found = NULL;
     CHECK(download_store_find(store, body_sha256, &found) == DOWNLOAD_STORE_PRESENT && found != NULL);
@@ -170,7 +214,7 @@ int main(int count, char **arguments) {
     snprintf(store, sizeof store, "%s/store-%lu", DOWNLOAD_TEST_SCRATCH, scratch_process_id());
     scratch_start(store);
     const http_route routes[] = {
-        {"/blob", 200, NULL, body, BODY_LENGTH, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, STALL_MILLISECONDS, 0, NULL}};
+        {"/blob", 200, NULL, body, BODY_LENGTH, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, STALL_MILLISECONDS, 0, NULL, NULL}};
     http_fixture *server = http_fixture_start(routes, 1);
     CHECK(server != NULL);
     if (server == NULL) {
@@ -182,5 +226,6 @@ int main(int count, char **arguments) {
     http_fixture_free(server);
     a_store_finds_what_it_holds_by_hash(store);
     a_stored_file_holding_other_bytes_is_removed_when_found(store);
+    a_find_meeting_other_bytes_under_a_held_lock_waits_and_keeps_the_verified_file(store);
     return check_summary("store_test");
 }

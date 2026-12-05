@@ -20,7 +20,17 @@ int download_make_folders(const char *path);
 /** Renames from over to, replacing what stood there, durably; 1 when moved, -1 when memory ran out, 0 otherwise. */
 int download_move_over(const char *from, const char *to);
 
-void download_remove_file(const char *path);
+/**
+ * Creates path to write, only when nothing stands there: a planted file or a link at that name is never opened or
+ * followed. Readable by its owner alone. NULL with *out_of_memory set when memory ran out.
+ */
+FILE *download_create_file(const char *path, int *out_of_memory);
+
+/** Writes 16 random lowercase hex digits and a NUL from the system's random source; 0 when it cannot be read. */
+int download_random_text(char out[17]);
+
+/** Removes the file at path; 1 when none stands there after, -1 when memory ran out first, 0 otherwise. */
+int download_remove_file(const char *path);
 
 /** 1 when a file stands at path, 0 when none does, -1 when memory ran out. */
 int download_file_exists(const char *path);

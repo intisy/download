@@ -63,6 +63,10 @@ size_t scratch_count_named(const char *folder, const char *fragment) {
 unsigned long scratch_process_id(void) {
     return (unsigned long)GetCurrentProcessId();
 }
+
+int scratch_plant_link(const char *link, const char *target) {
+    return CreateSymbolicLinkA(link, target, SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) != 0;
+}
 #else
 static void remove_tree(const char *folder) {
     DIR *listing = opendir(folder);
@@ -107,7 +111,15 @@ size_t scratch_count_named(const char *folder, const char *fragment) {
 unsigned long scratch_process_id(void) {
     return (unsigned long)getpid();
 }
+
+int scratch_plant_link(const char *link, const char *target) {
+    return symlink(target, link) == 0;
+}
 #endif
+
+void scratch_remove(const char *path) {
+    remove(path);
+}
 
 int scratch_file_exists(const char *path) {
     FILE *file = fopen(path, "rb");

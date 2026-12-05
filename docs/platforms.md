@@ -2,8 +2,8 @@
 
 WinHTTP on Windows; libcurl loaded with `dlopen` on Linux and macOS (`libcurl.so.4`, or `/usr/lib/libcurl.4.dylib`
 which macOS ships), its option numbers taken from curl's public ABI so nothing is needed at build time. Each fact
-below was measured on 2026-12-05 (Windows 11 with its WinHTTP, Ubuntu 24.04 with libcurl 8.5.0 in Docker, macOS in
-CI) and is held by a test.
+below was measured on 2026-12-05 or 2026-12-06 (Windows 11 with its WinHTTP, Ubuntu 24.04 with libcurl 8.5.0 in
+Docker, macOS in CI) and is held by a test.
 
 ## The CONNECT tunnel keeps TLS end to end
 
@@ -17,10 +17,15 @@ and TLS records (`network_test`). WinHTTP takes the proxy per request through `W
 ## Where each stack would go around a proxy, and what stops it
 
 - **WinHTTP goes straight to a loopback host** whatever proxy is named, with no bypass list and with `<-loopback>`
-  alike, so a proxied request to loopback is refused before anything is sent (`request.c`).
-- **WinHTTP answers a proxy's refusal of the tunnel as if it were the target's response.** An answer to a proxied
-  request counts only when it came over TLS, read from its server certificate, which the proxy cannot forge; one without
-  is REFUSED naming the proxy's status.
+  alike, and it reads every spelling of one: `[0::1]`, `[0:0:0:0:0:0:0:1]` and `[::0:1]` all went directly to a
+  listener on `[::1]` while a check comparing text let them pass. Hosts are therefore read as addresses (`address.c`),
+  and a proxied request to any form of loopback is refused before anything is sent (`url.c`).
+- **WinHTTP reads its proxy setting as a list**, so a proxy host such as `http=127.0.0.1` names a proxy for http alone
+  and leaves an https request with none, sent directly. A proxy host is taken only as a name or a literal address.
+- **WinHTTP answers a proxy's refusal of the tunnel as if it were the target's response**: with the check removed, a
+  502 to the CONNECT came back as STATUS 502. That holds for the system's own proxy, a PAC script's or WPAD's, as much
+  as for a named one, so every https answer counts only when it came over TLS, read from its server certificate, which
+  no proxy can forge; one without is REFUSED naming the proxy's status.
 - **libcurl hands the proxy's answer to the CONNECT to the header callback**, where a 502 read as the target's status.
   `CURLOPT_SUPPRESS_CONNECT_HEADERS` is set on every request, the environment's proxy included, and a failed tunnel is
   read from `CURLINFO_HTTP_CONNECTCODE`.
@@ -36,13 +41,24 @@ pausing 700 ms between parts, the first part reached the sink well before the la
 ## Deadlines
 
 - **WinHTTP's receive timeout fires on a grid of about four seconds**: an idle timeout of 300 ms, 600 ms, 1.2 s or
-  2.4 s ended the stream at 3.98 s, and 5 s at 7.97 s. So the idle deadline is a thread pool timer re-armed on every
-  chunk, and the overall deadline another, each closing the request handle, which is how a synchronous WinHTTP call is
-  cancelled; after the change the same probes ended 4 to 47 ms after their deadline (the first, which carried the
-  process's start, 247 ms after). A stopped token closes the handle the same way.
+  2.4 s ended the stream at 3.98 s, and 5 s at 7.97 s. WinHTTP therefore runs asynchronously: each call's completion
+  is an event, and the idle deadline and what is left of the overall one bound each wait for it, so they land within
+  the scheduler's resolution of their time.
+- **Closing a WinHTTP handle from another thread cannot be made safe**: the thread using it reads the handle and then
+  calls with it, and a close between the two hands the call a value WinHTTP may already have given to another handle.
+  So nothing but the transfer's own thread closes a handle: a stopped token signals an event that ends the wait, and
+  the thread then closes the handle itself and waits for its last callback before releasing anything the callbacks use.
 - **libcurl has no idle option** (its low-speed limit is an average over seconds), so the idle deadline and the token
   are checked in the transfer-info callback, which libcurl calls at least once a second while it waits and on every
   read while bytes flow. A stop therefore lands within about a second on libcurl and at once on WinHTTP.
+
+## Trailers and HEAD
+
+- **libcurl hands a chunked answer's trailers, and the blank line ending them, to the header callback**, where a
+  trailing `Content-Length: 999` read as the answer's own and cut a whole body short. Header lines are ignored once the
+  final head is taken. WinHTTP keeps trailers to itself.
+- **WinHTTP answered a HEAD as CUT_OFF**, its declared length never arriving; a HEAD answer is taken without a body on
+  both stacks, and libcurl is told so with `CURLOPT_NOBODY`.
 
 ## The oldest libcurl
 

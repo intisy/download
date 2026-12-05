@@ -69,32 +69,72 @@ int download_make_folders(const char *path) {
     return make_folders_in_copy(path, 1);
 }
 
-/** Flushes the folder holding path, so a rename into it survives a power cut. */
-static void flush_folder_of(const char *path) {
+/** The folder holding path, copied; "/" for a path directly under the root, NULL when memory ran out. */
+static char *folder_of(const char *path) {
     const char *slash = strrchr(path, '/');
-    char *folder = slash == NULL ? NULL : download_copy_text(path, slash == path ? 1 : (size_t)(slash - path));
-    if (folder == NULL) {
-        return;
-    }
+    return slash == NULL ? download_copy_text(".", 1)
+                         : download_copy_text(path, slash == path ? 1 : (size_t)(slash - path));
+}
+
+/** Flushes folder, so a rename into it survives a power cut. */
+static void flush_folder(const char *folder) {
     int descriptor = open(folder, O_RDONLY);
     if (descriptor >= 0) {
         fsync(descriptor);
         close(descriptor);
     }
-    download_release(folder);
 }
 
+/** @implNote The folder's path is copied before the rename, so running out of memory can no longer follow a move made. */
 int download_move_over(const char *from, const char *to) {
-    errno = 0;
-    if (rename(from, to) != 0) {
-        return errno == ENOMEM ? -1 : 0;
+    char *folder = folder_of(to);
+    if (folder == NULL) {
+        return -1;
     }
-    flush_folder_of(to);
+    errno = 0;
+    int moved = rename(from, to) == 0;
+    int out_of_memory = !moved && errno == ENOMEM;
+    if (moved) {
+        flush_folder(folder);
+    }
+    download_release(folder);
+    return moved ? 1 : (out_of_memory ? -1 : 0);
+}
+
+FILE *download_create_file(const char *path, int *out_of_memory) {
+    errno = 0;
+    int descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    FILE *file = descriptor < 0 ? NULL : fdopen(descriptor, "wb");
+    *out_of_memory = file == NULL && errno == ENOMEM;
+    if (descriptor >= 0 && file == NULL) {
+        close(descriptor);
+        unlink(path);
+    }
+    return file;
+}
+
+int download_random_text(char out[17]) {
+    static const char digits[] = "0123456789abcdef";
+    unsigned char bytes[8];
+    int descriptor = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (descriptor < 0) {
+        return 0;
+    }
+    ssize_t read_count = read(descriptor, bytes, sizeof bytes);
+    close(descriptor);
+    if (read_count != (ssize_t)sizeof bytes) {
+        return 0;
+    }
+    for (size_t index = 0; index < sizeof bytes; index++) {
+        out[index * 2] = digits[bytes[index] >> 4];
+        out[index * 2 + 1] = digits[bytes[index] & 0x0f];
+    }
+    out[16] = 0;
     return 1;
 }
 
-void download_remove_file(const char *path) {
-    unlink(path);
+int download_remove_file(const char *path) {
+    return unlink(path) == 0 || errno == ENOENT;
 }
 
 int download_file_exists(const char *path) {

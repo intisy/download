@@ -1,5 +1,6 @@
 #include "cancel_internal.h"
 #include "memory_internal.h"
+#include "request.h"
 #include "transport.h"
 
 #include <string.h>
@@ -75,9 +76,17 @@ static transfer_stop memory_bytes(void *context, const uint8_t *bytes, size_t le
     return STOP_NONE;
 }
 
+static int sets_a_holdable_limit(const download_request *request) {
+    if (request == NULL || request->size < DOWNLOAD_REQUEST_FIRST_SHAPE) {
+        return 0;
+    }
+    download_request full;
+    download_read_request(request, &full);
+    return full.limited && full.byte_limit <= (uint64_t)((size_t)-1);
+}
+
 void download_fetch_into_memory(const download_request *request, download_answer *answer) {
-    int limited = request != NULL && request->size >= sizeof *request && request->limited &&
-                  request->byte_limit <= (uint64_t)((size_t)-1);
+    int limited = sets_a_holdable_limit(request);
     memory_body body = {answer, limited ? request->byte_limit : 0, 0, 0};
     transfer_consumer consumer = {&body, 0, memory_head, memory_bytes};
     if (!limited) {
@@ -89,7 +98,7 @@ void download_fetch_into_memory(const download_request *request, download_answer
         return;
     }
     download_run(request, answer, &consumer);
-    if (answer->size >= sizeof *answer && answer->outcome != DOWNLOAD_RECEIVED) {
+    if (answer->size >= DOWNLOAD_ANSWER_FIRST_SHAPE && answer->outcome != DOWNLOAD_RECEIVED) {
         download_release(answer->body);
         answer->body = NULL;
     }
@@ -114,10 +123,22 @@ static transfer_stop stream_bytes(void *context, const uint8_t *bytes, size_t le
     return stream->bytes(stream->context, bytes, length) == DOWNLOAD_CONTINUE ? STOP_NONE : STOP_BY_SINK;
 }
 
+/** Reads a stream of any shape from its first one on: the members its size covers, and the ones appended since, zero. */
+static int read_stream(const download_stream *stream, download_stream *full) {
+    memset(full, 0, sizeof *full);
+    if (stream == NULL || stream->size < DOWNLOAD_STREAM_FIRST_SHAPE) {
+        return 0;
+    }
+    memcpy(full, stream, stream->size < sizeof *full ? stream->size : sizeof *full);
+    return 1;
+}
+
 void download_fetch_streamed(const download_request *request, const download_stream *stream,
                              download_answer *answer) {
-    transfer_consumer consumer = {(void *)stream, 1, stream_head, stream_bytes};
-    if (stream == NULL || stream->size < sizeof *stream) {
+    download_stream full;
+    int usable = read_stream(stream, &full);
+    transfer_consumer consumer = {&full, 1, stream_head, stream_bytes};
+    if (!usable) {
         transfer state;
         if (transfer_start(&state, request, answer, &consumer)) {
             download_refuse(answer, "send a stream whose size covers its first shape",
@@ -126,7 +147,7 @@ void download_fetch_streamed(const download_request *request, const download_str
         return;
     }
     download_run(request, answer, &consumer);
-    if (stream->end != NULL && answer->size >= sizeof *answer) {
-        stream->end(stream->context, answer);
+    if (full.end != NULL && answer->size >= DOWNLOAD_ANSWER_FIRST_SHAPE) {
+        full.end(full.context, answer);
     }
 }

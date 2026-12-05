@@ -17,7 +17,7 @@ static void expect_refused(const char *url) {
 }
 
 static void plain_http_is_refused_without_the_hook(void) {
-    const http_route routes[] = {{"/file", 200, NULL, "hello", 5, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL}};
+    const http_route routes[] = {{"/file", 200, NULL, "hello", 5, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL}};
     http_fixture *server = http_fixture_start(routes, 1);
     CHECK(server != NULL);
     if (server == NULL) {

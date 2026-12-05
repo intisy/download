@@ -22,10 +22,12 @@
 #define CALL_LIMIT 64
 #define STEADY_IDLE_MILLISECONDS 1500u
 #define STEADY_PAUSE_MILLISECONDS 500u
+#define STOP_ROUNDS 40u
 
 static const char *const parts[] = {"data: one\n\n", "data: two\n\n", "data: three\n\n", NULL};
 static const char *const stalled_parts[] = {"data: first\n\n", "data: never\n\n", NULL};
 static const char *const steady_parts[] = {"1\n", "2\n", "3\n", "4\n", "5\n", "6\n", "7\n", NULL};
+static const char *const trailed_parts[] = {"hello", NULL};
 
 /** What a stream heard: the head, each chunk's arrival time and the text, and the settled answer. */
 typedef struct heard {
@@ -195,6 +197,49 @@ static void a_token_stops_the_transfer_from_another_thread(unsigned short port) 
     download_cancel_release(token);
 }
 
+/**
+ * Stops many transfers from another thread at moments spread over connecting, sending, waiting for the head and
+ * streaming. It cannot prove a handle is never used after it is gone, but under the sanitizers and on WinHTTP's own
+ * checks such a use would show as a crash or a wrong outcome; each stop must end its transfer as CANCELLED, promptly.
+ */
+static void many_stops_at_every_moment_each_end_their_transfer(unsigned short port) {
+    char url[128];
+    path_url(url, sizeof url, port, "/stalled");
+    unsigned worst = 0;
+    for (unsigned round = 0; round < STOP_ROUNDS; round++) {
+        download_cancel *token = download_cancel_create();
+        CHECK(token != NULL);
+        if (token == NULL) {
+            return;
+        }
+        download_request request = request_for(url, 0);
+        request.idle_milliseconds = LONG_STALL_MILLISECONDS * 2;
+        request.cancel = token;
+        delayed_stop stop = {token, (round * 7u) % 60u};
+        test_thread_start start = {stop_later, &stop};
+        test_thread thread;
+        heard listener;
+        memset(&listener, 0, sizeof listener);
+        unsigned long long started = http_now_milliseconds();
+        CHECK(test_thread_run(&thread, &start));
+        download_answer answer = stream_into(&listener, &request);
+        unsigned elapsed = (unsigned)(http_now_milliseconds() - started);
+        test_thread_join(thread);
+        worst = elapsed > worst ? elapsed : worst;
+        if (answer.outcome != DOWNLOAD_CANCELLED || listener.ends != 1) {
+            fprintf(stderr, "round %u, stopped after %u ms: outcome %d, %d ends: %s\n", round, stop.delay,
+                    (int)answer.outcome, listener.ends, answer.detail);
+            check_failures++;
+        }
+        download_answer_release(&answer);
+        download_cancel_release(token);
+    }
+    if (worst >= MARGIN_MILLISECONDS + 60u) {
+        fprintf(stderr, "the slowest of %u stops took %u ms\n", STOP_ROUNDS, worst);
+    }
+    CHECK(worst < MARGIN_MILLISECONDS + 60u);
+}
+
 static void a_token_in_use_is_refused_to_a_second_transfer(unsigned short port) {
     char url[128];
     char second_url[128];
@@ -263,6 +308,27 @@ static void a_stream_that_keeps_sending_outlives_its_idle_deadline(unsigned shor
     download_answer_release(&answer);
 }
 
+/** Trailers after a chunked body are not the head: a Content-Length there declares nothing, and no asked value comes from them. */
+static void trailers_are_not_read_as_the_head(unsigned short port) {
+    char url[128];
+    path_url(url, sizeof url, port, "/trailed");
+    static const char *const names[] = {"X-Asked", NULL};
+    download_request request = request_for(url, 5000);
+    request.response_header_names = names;
+    heard listener;
+    memset(&listener, 0, sizeof listener);
+    download_answer answer = stream_into(&listener, &request);
+    if (answer.outcome != DOWNLOAD_RECEIVED) {
+        fprintf(stderr, "a trailed stream answered %d cut %d: %s\n", (int)answer.outcome, (int)answer.cut,
+                answer.detail);
+    }
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED && !answer.declared_known);
+    CHECK(listener.heads == 1 && listener.content_type[0] == '\0');
+    CHECK(answer.header_count == 1 && answer.header_values != NULL && answer.header_values[0] == NULL);
+    check_text(listener.text, "hello", "trailed text");
+    download_answer_release(&answer);
+}
+
 static void a_status_body_is_streamed_too(unsigned short port) {
     char url[128];
     path_url(url, sizeof url, port, "/busy");
@@ -305,12 +371,14 @@ static char large[100000];
 
 static const http_route routes[] = {
     {"/events", 200, "Content-Type: text/event-stream\r\n", NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL,
-     PART_PAUSE_MILLISECONDS, 0, parts},
-    {"/stalled", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, LONG_STALL_MILLISECONDS, 0, stalled_parts},
-    {"/steady", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, STEADY_PAUSE_MILLISECONDS, 0, steady_parts},
-    {"/busy", 503, NULL, "{\"error\":\"busy\"}", 16, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL},
-    {"/large", 200, NULL, large, sizeof large, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL},
-    {"/undeclared", 200, NULL, large, sizeof large, HTTP_ROUTE_UNTIL_CLOSE, NULL, NULL, 0, 0, NULL},
+     PART_PAUSE_MILLISECONDS, 0, parts, NULL},
+    {"/stalled", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, LONG_STALL_MILLISECONDS, 0, stalled_parts, NULL},
+    {"/steady", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, STEADY_PAUSE_MILLISECONDS, 0, steady_parts, NULL},
+    {"/busy", 503, NULL, "{\"error\":\"busy\"}", 16, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL},
+    {"/trailed", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, 0, 0, trailed_parts,
+     "X-Asked: from-the-trailer\r\nContent-Length: 999\r\n"},
+    {"/large", 200, NULL, large, sizeof large, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL},
+    {"/undeclared", 200, NULL, large, sizeof large, HTTP_ROUTE_UNTIL_CLOSE, NULL, NULL, 0, 0, NULL, NULL},
 };
 
 /**
@@ -335,9 +403,11 @@ int main(void) {
     run_alone(a_sink_answering_stop_ends_the_transfer);
     run_alone(a_token_stops_the_transfer_from_another_thread);
     run_alone(a_token_in_use_is_refused_to_a_second_transfer);
+    run_alone(many_stops_at_every_moment_each_end_their_transfer);
     run_alone(an_idle_stream_is_cut);
     run_alone(a_stream_that_keeps_sending_outlives_its_idle_deadline);
     run_alone(a_status_body_is_streamed_too);
+    run_alone(trailers_are_not_read_as_the_head);
     run_alone(a_declared_length_past_the_limit_is_refused_before_reading);
     run_alone(an_undeclared_body_past_the_limit_is_stopped_at_it);
     return check_summary("stream_test");

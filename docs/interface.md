@@ -1,45 +1,58 @@
 # The interface
 
 Six public headers under `include/download/`, every symbol prefixed `download_`. The request, the answer and the
-stream are size-prefixed: the caller sets `size`, the library reads a request only as far as its size covers and fills
-only the answer members its size covers, so a member appended later never makes an older caller rebuild. A request or
-answer smaller than its first shape is refused. Everything the library allocates is released by the caller with
-`download_answer_release` or `download_release`. There is no global state but the test hooks, and every call is safe
-from any thread.
+stream are size-prefixed: the caller sets `size`, and each struct has a fixed first shape. The library refuses one
+smaller than that, copies from the caller no more than its size covers, and reads every member appended since as zero,
+so a member appended later never makes an older caller rebuild. The request's first shape ends at `cancel`;
+`secret_header_lines` is the first member appended after it. Everything the library allocates is released by the caller
+with `download_answer_release` or `download_release`. There is no global state but the test hooks, and every call is
+safe from any thread.
 
 ## One request
 
 `download_request` (`fetch.h`) names the url, the method (NULL is GET), a body with its content type for a write, whole
-`Name: value` header lines, the Authorization value, the validators `etag` and `last_modified`, the limits, the
-response header names it wants, an optional proxy with credentials, and an optional cancellation token. Before anything
-is sent the library refuses:
+`Name: value` header lines, the Authorization value, secret header lines, the validators `etag` and `last_modified`,
+the limits, the response header names it wants, an optional proxy with credentials, and an optional cancellation
+token. Before anything is sent the library refuses:
 
-- a url that is not https (plain http exists only behind the test hook, compiled out of the shipped library);
+- a url that is not https (plain http exists only behind the test hook, compiled out of the shipped library), or that
+  holds a blank, a control character, a backslash or credentials, or whose host is neither a name of letters, digits,
+  hyphens and dots (UTF-8 past ASCII allowed) nor a literal address in its standard form: `2130706433`, `0x7f000001`,
+  `0177.0.0.1` and `127.1`, which resolvers read as 127.0.0.1, are refused;
 - a method that is not 1 to 16 capital letters, a GET carrying a body, a write missing its bytes;
-- any header value, header line, Authorization, content type or proxy credential holding a line break;
-- a request with neither an overall nor an idle deadline, since it could wait for ever.
+- any header value or line, Authorization, content type or proxy credential holding a line break, and a header line
+  with no name;
+- `Authorization`, `Proxy-Authorization` or `Cookie` in `header_lines`, whatever their case;
+- a request with neither an overall nor an idle deadline, since it could wait for ever, and any deadline past INT_MAX.
 
 TLS is always verified against the system's trust store, with no option to turn it off. A non-GET is never redirected:
 its 3xx answers as STATUS, so a body is never sent somewhere the caller did not name. A GET follows at most five
-redirects, each one https (or the hook's http), and Authorization reaches only the host and port the url names: a
-redirect to another host, or to the same host on another port, is followed without it. Both stacks follow redirects by
-hand to hold that rule exactly, whatever the libcurl version.
+redirects, each one a url the request may take. `authorization` and `secret_header_lines` reach only the url's own
+origin, its scheme, host and port: a redirect anywhere else is followed without them. `header_lines` go to every hop,
+which is why no credential may be among them: an API key belongs in `secret_header_lines`. Hosts are compared with A to
+Z folded and nothing else, and a literal address by its bytes. A redirect from a host that is not loopback to one that
+is is refused whether or not a proxy is named, so a remote server can never make the client read a local service. Both
+stacks follow redirects by hand to hold these rules exactly, whatever the libcurl version. A HEAD request is answered
+without a body, whatever length its answer declares.
 
 ## Three ways to take the answer
 
 - `download_fetch_into_memory` takes a 2xx body whole into `answer->body`, bounded by the request's byte limit, which a
   whole fetch must set. Any other status answers STATUS without a body.
-- `download_fetch_into_file` (`file.h`) writes a 2xx body to a partial file beside the destination, named per process
-  and per call, hashing it as it is written, and renames it over the destination only once the hash matches the pinned
-  sha256 (64 lowercase hex digits; NULL takes any body and reports its hash). HASH_MISMATCH and every other failure
-  remove the partial file and leave the destination as it stood. A 304 to a request that carried no validator is
-  refused. Lifted from `spisor/library`'s `runtime/src/fetch.c`.
+- `download_fetch_into_file` (`file.h`) writes a 2xx body to a partial file beside the destination, hashing it as it
+  is written, and renames it over the destination only once the hash matches the pinned sha256 (64 lowercase hex
+  digits; NULL takes any body and reports its hash). HASH_MISMATCH and every other failure remove the partial file and
+  leave the destination as it stood. A 304 to a request that carried no validator is refused. The partial file is named
+  per process, per call and by a random part, and created only where nothing stands, never through a link at its name;
+  something planted there makes the fetch UNWRITABLE. On POSIX it is created readable by its owner alone (mode 0600),
+  and the file put in place keeps that mode. Lifted from `spisor/library`'s `runtime/src/fetch.c`.
 - `download_fetch_streamed` hands the answer to a `download_stream` of three callbacks: `head` once with the final
   status and the asked headers, `bytes` with each chunk as it arrives and of any final status (so a provider's error
   body reaches it too), and `end` once with the settled answer before the call returns. Either of the first two
   answering STOP ends the transfer as STOPPED_BY_SINK. A `download_cancel` token (`cancel.h`) stopped from any thread
   ends it as CANCELLED; a host binds its own cancellation by calling `download_cancel_stop` from it. A token serves one
-  transfer at a time, and a second transfer naming a token in use is refused.
+  transfer at a time, and a second transfer naming a token in use is refused. Trailers after a chunked body are not
+  read as headers.
 
 Every answer carries `bytes` and `sha256` of the body taken, and the final answer's `etag` and `last_modified`.
 
@@ -59,14 +72,18 @@ caller cares about: naula's rate-limit headers, `Retry-After` and a provider's q
 
 ## Proxies
 
-`proxy` names one `http://host:port`, with `proxy_user` and `proxy_password` sent as Basic credentials on the CONNECT
-when given. The library opens a CONNECT tunnel through it and runs TLS to the target end to end inside it, so the
-proxy sees the target's host and port and nothing else: no header, no path, no byte of the body. A proxy that refuses
-the tunnel is REFUSED naming its status, never a fallback to plain proxying or a direct connection. A proxied request
-to this machine's loopback (localhost, 127.x.x.x, [::1]) is refused unsent, and so is a redirect to one, since WinHTTP goes to loopback directly
-whatever proxy it is given (see [platforms.md](platforms.md)). Which proxy a request uses is the caller's decision.
-With no proxy named the system's own applies: WinHTTP's settings, or libcurl's `HTTPS_PROXY` and `NO_PROXY`; a proxy
-the environment names is held to the same tunnel rules.
+`proxy` names one `http://host:port`, its host a name of ASCII letters, digits, hyphens and dots or a literal address,
+with `proxy_user` and `proxy_password` sent as Basic credentials on the CONNECT when given. Anything else in the host
+is refused, since WinHTTP reads its proxy setting as a list and `http=host` there names a proxy for http alone. The
+library opens a CONNECT tunnel through the proxy and runs TLS to the target end to end inside it, so the proxy sees the
+target's host and port and nothing else: no header, no path, no byte of the body. A proxy that refuses the tunnel is
+REFUSED naming its status, never a fallback to plain proxying or a direct connection. A proxied request to this
+machine's loopback is refused unsent, however the address is spelled (localhost, 127/8, 0.0.0.0, `[::1]`,
+`[0:0:0:0:0:0:0:1]`, `[::]`, `[::ffff:7f00:1]` and every other IPv6 form of loopback, unspecified or IPv4-mapped
+127/8), and so is a redirect to one, since WinHTTP goes to loopback directly whatever proxy it is given (see
+[platforms.md](platforms.md)). Which proxy a request uses is the caller's decision. With no proxy named the system's
+own applies: WinHTTP's settings, a PAC script's or WPAD's included, or libcurl's `HTTPS_PROXY` and `NO_PROXY`; a proxy
+the system or the environment names is held to the same tunnel rules.
 
 ## The verified store
 
@@ -74,5 +91,11 @@ the environment names is held to the same tunnel rules.
 `download_fetch_into_file` when the folder lacks it. The process fetching a hash holds that hash's lock (a file under
 `locks/`, an exclusive lock per open file, so two threads exclude each other as two processes do); another process
 wanting the same hash waits up to the given time and then reads the first one's result, marked `already_stored`.
-`download_store_find` reads by hash only, hashing the file first, and removes a file whose name and content disagree.
-A hash answers for its bytes whoever wrote them, which is what makes a store safe to share between programs.
+`download_store_find` reads by hash only, hashing the file first. A file whose name and content disagree is judged
+again under the hash's lock, waited for up to 30 seconds, and removed only if it still disagrees, so a file another
+process has just verified and placed is never removed. A hash answers for its bytes whoever wrote them, which is what
+makes a store safe to share between programs.
+
+Accepted as they are: a process killed mid-fetch leaves its partial file beside the destination, never read by anyone,
+since its name is random and it is only ever renamed once verified; and a store's `locks/` files stay once made, since
+removing a lock file another process may be about to open would let two holders lock two different files.

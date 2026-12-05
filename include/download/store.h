@@ -2,6 +2,7 @@
 #define DOWNLOAD_STORE_H
 
 #include "download/fetch.h"
+#include "download/memory.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -16,7 +17,9 @@ typedef enum download_store_lookup {
 
 /**
  * Finds the file of `sha256` in the store at `directory`, hashing it first: PRESENT with its path, released with
- * download_release; ABSENT when there is none, or when the file under that name holds other bytes, which is removed.
+ * download_release; ABSENT when there is none, or when the file under that name holds other bytes, which is removed
+ * once it still holds them under the hash's lock (waited for up to 30 seconds), so a file another process has just
+ * verified and placed is never removed.
  *
  * @implNote Reading is by hash only, which is what makes a store safe to share between programs: a hash answers for
  * its bytes whoever wrote them.

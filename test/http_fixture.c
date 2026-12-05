@@ -76,6 +76,7 @@ struct http_fixture {
     size_t route_count;
     unsigned served[HTTP_ROUTE_LIMITED_COUNT];
     int is_proxy;
+    int ipv6;
     http_proxy_mode mode;
     const char *expected;
     fixture_socket listener;
@@ -286,7 +287,9 @@ static void send_parts(http_fixture *fixture, fixture_socket connection, const h
             return;
         }
     }
-    answer_text(connection, "0\r\n\r\n");
+    answer_text(connection, "0\r\n");
+    answer_text(connection, route->trailers == NULL ? "" : route->trailers);
+    answer_text(connection, "\r\n");
 }
 
 static int head_of(const http_route *route, char *text, size_t capacity) {
@@ -497,24 +500,44 @@ static void *serving_entry(void *argument) {
 }
 #endif
 
-static int open_listener(http_fixture *fixture) {
+static int open_ipv4(http_fixture *fixture) {
     struct sockaddr_in address;
     memset(&address, 0, sizeof address);
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    address.sin_port = 0;
-    fixture->listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (fixture->listener == INVALID_FIXTURE_SOCKET) {
-        return 0;
-    }
     socklen_t size = sizeof address;
     if (bind(fixture->listener, (struct sockaddr *)&address, sizeof address) != 0 ||
-        listen(fixture->listener, 16) != 0 ||
         getsockname(fixture->listener, (struct sockaddr *)&address, &size) != 0) {
-        close_socket(fixture->listener);
         return 0;
     }
     fixture->port = ntohs(address.sin_port);
+    return 1;
+}
+
+static int open_ipv6(http_fixture *fixture) {
+    struct sockaddr_in6 address;
+    memset(&address, 0, sizeof address);
+    address.sin6_family = AF_INET6;
+    address.sin6_addr = in6addr_loopback;
+    socklen_t size = sizeof address;
+    if (bind(fixture->listener, (struct sockaddr *)&address, sizeof address) != 0 ||
+        getsockname(fixture->listener, (struct sockaddr *)&address, &size) != 0) {
+        return 0;
+    }
+    fixture->port = ntohs(address.sin6_port);
+    return 1;
+}
+
+static int open_listener(http_fixture *fixture) {
+    fixture->listener = socket(fixture->ipv6 ? AF_INET6 : AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (fixture->listener == INVALID_FIXTURE_SOCKET) {
+        return 0;
+    }
+    int bound = fixture->ipv6 ? open_ipv6(fixture) : open_ipv4(fixture);
+    if (!bound || listen(fixture->listener, 16) != 0) {
+        close_socket(fixture->listener);
+        return 0;
+    }
     return 1;
 }
 
@@ -562,6 +585,17 @@ http_fixture *http_fixture_start(const http_route *routes, size_t count) {
     return start(fixture);
 }
 
+http_fixture *http_fixture_start_ipv6(const http_route *routes, size_t count) {
+    http_fixture *fixture = new_fixture();
+    if (fixture == NULL) {
+        return NULL;
+    }
+    fixture->routes = routes;
+    fixture->route_count = count;
+    fixture->ipv6 = 1;
+    return start(fixture);
+}
+
 http_fixture *http_fixture_start_proxy(http_proxy_mode mode, const char *expected) {
     http_fixture *fixture = new_fixture();
     if (fixture == NULL) {
@@ -583,13 +617,22 @@ unsigned http_fixture_connections(http_fixture *fixture) {
 
 static void wake_listener(const http_fixture *fixture) {
     struct sockaddr_in address;
+    struct sockaddr_in6 address6;
     memset(&address, 0, sizeof address);
+    memset(&address6, 0, sizeof address6);
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = htons(fixture->port);
-    fixture_socket waker = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    address6.sin6_family = AF_INET6;
+    address6.sin6_addr = in6addr_loopback;
+    address6.sin6_port = htons(fixture->port);
+    fixture_socket waker = socket(fixture->ipv6 ? AF_INET6 : AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (waker != INVALID_FIXTURE_SOCKET) {
-        connect(waker, (struct sockaddr *)&address, sizeof address);
+        if (fixture->ipv6) {
+            connect(waker, (struct sockaddr *)&address6, sizeof address6);
+        } else {
+            connect(waker, (struct sockaddr *)&address, sizeof address);
+        }
         close_socket(waker);
     }
 }

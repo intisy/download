@@ -122,32 +122,89 @@ static void a_proxy_wanting_credentials_it_did_not_get_is_a_refusal(void) {
     end_run(&run);
 }
 
-/** WinHTTP would go straight to a loopback host whatever proxy is named, so such a request is refused unsent. */
+/** One spelling of a loopback host, through a named proxy, against loopback targets on IPv4 and IPv6. */
+static void expect_loopback_refused(const char *host, http_fixture *proxy, http_fixture *target, http_fixture *target6) {
+    char url[160];
+    char proxy_url[64];
+    unsigned short port = target6 != NULL && host[0] == '[' ? http_fixture_port(target6) : http_fixture_port(target);
+    snprintf(url, sizeof url, "https://%s:%u/file", host, (unsigned)port);
+    snprintf(proxy_url, sizeof proxy_url, "http://127.0.0.1:%u", (unsigned)http_fixture_port(proxy));
+    download_request request = limited_request_for(url, 3000, 16);
+    request.proxy = proxy_url;
+    download_answer answer = empty_answer();
+    download_fetch_into_memory(&request, &answer);
+    unsigned direct = http_fixture_connections(target) + (target6 == NULL ? 0 : http_fixture_connections(target6));
+    if (answer.outcome != DOWNLOAD_REFUSED || http_fixture_connections(proxy) != 0 || direct != 0) {
+        fprintf(stderr, "%s through a proxy: outcome %d, proxy saw %u, target saw %u directly: %s\n", host,
+                (int)answer.outcome, http_fixture_connections(proxy), direct, answer.detail);
+        check_failures++;
+    }
+    download_answer_release(&answer);
+}
+
+/**
+ * WinHTTP would go straight to a loopback host whatever proxy is named, so such a request is refused unsent, however
+ * the address is spelled; a numeric host in any but the standard dotted form is refused as no usable host at all.
+ */
 static void a_proxied_request_to_loopback_is_refused_unsent(void) {
     http_fixture *proxy = http_fixture_start_proxy(HTTP_PROXY_RECORDS_TUNNEL, NULL);
     http_fixture *target = http_fixture_start(NULL, 0);
+    http_fixture *target6 = http_fixture_start_ipv6(NULL, 0);
     CHECK(proxy != NULL && target != NULL);
     if (proxy == NULL || target == NULL) {
         return;
     }
-    const char *hosts[] = {"127.0.0.1", "localhost", "LocalHost", "[::1]"};
-    for (size_t index = 0; index < sizeof hosts / sizeof hosts[0]; index++) {
-        char url[128];
-        char proxy_url[64];
-        snprintf(url, sizeof url, "https://%s:%u/file", hosts[index], (unsigned)http_fixture_port(target));
-        snprintf(proxy_url, sizeof proxy_url, "http://127.0.0.1:%u", (unsigned)http_fixture_port(proxy));
-        download_request request = limited_request_for(url, 5000, 16);
-        request.proxy = proxy_url;
-        download_answer answer = empty_answer();
-        download_fetch_into_memory(&request, &answer);
-        CHECK(answer.outcome == DOWNLOAD_REFUSED && strstr(answer.detail, "proxy") != NULL);
-        download_answer_release(&answer);
+    if (target6 == NULL) {
+        fprintf(stderr, "no IPv6 loopback here: the IPv6 spellings are checked for their refusal only\n");
     }
-    CHECK(http_fixture_connections(target) == 0 && http_fixture_connections(proxy) == 0);
+    const char *hosts[] = {"127.0.0.1",   "localhost",          "LocalHost",          "localhost.",
+                           "127.1.2.3",   "[::1]",              "[0:0:0:0:0:0:0:1]", "[0::1]",
+                           "[::0:1]",     "[::]",               "[::ffff:7f00:1]",    "[::ffff:127.0.0.1]",
+                           "2130706433",  "0x7f000001",         "0177.0.0.1",         "0",
+                           "127.1"};
+    for (size_t index = 0; index < sizeof hosts / sizeof hosts[0]; index++) {
+        expect_loopback_refused(hosts[index], proxy, target, target6);
+    }
     free(http_fixture_stop(proxy));
     free(http_fixture_stop(target));
     http_fixture_free(proxy);
     http_fixture_free(target);
+    if (target6 != NULL) {
+        free(http_fixture_stop(target6));
+        http_fixture_free(target6);
+    }
+}
+
+/**
+ * WinHTTP reads its proxy setting as a list, where `http=host` names a proxy for http alone, so a proxy host holding
+ * anything but a name or an address would let an https request go direct; such a proxy is refused unsent.
+ */
+static void a_proxy_host_that_is_not_a_name_or_an_address_is_refused_unsent(void) {
+    http_fixture *proxy = http_fixture_start_proxy(HTTP_PROXY_RECORDS_TUNNEL, NULL);
+    CHECK(proxy != NULL);
+    if (proxy == NULL) {
+        return;
+    }
+    const char *forms[] = {"http://http=127.0.0.1:%u", "http://https=127.0.0.1:%u", "http://127.0.0.1;x:%u",
+                           "http://a b:%u",            "http://a_b:%u",             "http://[::1:%u",
+                           "http://[zz::1]:%u",        "http://0x7f000001:%u"};
+    for (size_t index = 0; index < sizeof forms / sizeof forms[0]; index++) {
+        char proxy_url[96];
+        snprintf(proxy_url, sizeof proxy_url, forms[index], (unsigned)http_fixture_port(proxy));
+        download_request request = limited_request_for("https://" TARGET_HOST "/file", 3000, 16);
+        request.proxy = proxy_url;
+        download_answer answer = empty_answer();
+        download_fetch_into_memory(&request, &answer);
+        if (answer.outcome != DOWNLOAD_REFUSED || strstr(answer.detail, "is not usable") == NULL ||
+            answer.host_unresolved) {
+            fprintf(stderr, "proxy %s: outcome %d: %s\n", proxy_url, (int)answer.outcome, answer.detail);
+            check_failures++;
+        }
+        download_answer_release(&answer);
+    }
+    CHECK(http_fixture_connections(proxy) == 0);
+    free(http_fixture_stop(proxy));
+    http_fixture_free(proxy);
 }
 
 static void expect_proxy_refused(const char *url, const char *proxy, const char *user, const char *password) {
@@ -192,5 +249,6 @@ int main(void) {
     a_proxy_wanting_credentials_it_did_not_get_is_a_refusal();
     a_proxy_that_is_not_an_http_host_and_port_is_refused();
     a_proxied_request_to_loopback_is_refused_unsent();
+    a_proxy_host_that_is_not_a_name_or_an_address_is_refused_unsent();
     return check_summary("proxy_test");
 }

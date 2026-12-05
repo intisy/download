@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -111,6 +112,33 @@ FILE *download_create_file(const char *path, int *out_of_memory) {
         unlink(path);
     }
     return file;
+}
+
+/** The mode 0666 less the umask, read from a probe file created beside path; -1 when it cannot be read, -2 out of memory. */
+static int created_mode(const char *path) {
+    size_t size = strlen(path) + 8;
+    char *probe = download_allocate(size);
+    if (probe == NULL) {
+        return -2;
+    }
+    snprintf(probe, size, "%s.mode", path);
+    int descriptor = open(probe, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666);
+    struct stat status;
+    int known = descriptor >= 0 && fstat(descriptor, &status) == 0;
+    if (descriptor >= 0) {
+        close(descriptor);
+        unlink(probe);
+    }
+    download_release(probe);
+    return known ? (int)(status.st_mode & 0777) : -1;
+}
+
+int download_grant_created_mode(FILE *file, const char *path) {
+    int mode = created_mode(path);
+    if (mode < 0) {
+        return mode == -2 ? -1 : 0;
+    }
+    return fchmod(fileno(file), (mode_t)mode) == 0;
 }
 
 int download_random_text(char out[17]) {

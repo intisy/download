@@ -17,8 +17,10 @@ token. Before anything is sent the library refuses:
 
 - a url that is not https (plain http exists only behind the test hook, compiled out of the shipped library), or that
   holds a blank, a control character, a backslash or credentials, or whose host is neither a name of letters, digits,
-  hyphens and dots (UTF-8 past ASCII allowed) nor a literal address in its standard form: `2130706433`, `0x7f000001`,
-  `0177.0.0.1` and `127.1`, which resolvers read as 127.0.0.1, are refused;
+  hyphens and dots nor a literal address in its standard form. A byte past ASCII is refused, since WinHTTP (measured)
+  and a libcurl built with IDN map fullwidth `ｌｏｃａｌｈｏｓｔ` or `１２７．０．０．１` onto loopback before they connect, so an
+  international name is given as punycode; and `2130706433`, `0x7f000001`, `0177.0.0.1` and `127.1`, which resolvers
+  read as 127.0.0.1, are refused;
 - a method that is not 1 to 16 capital letters, a GET carrying a body, a write missing its bytes;
 - any header value or line, Authorization, content type or proxy credential holding a line break, and a header line
   with no name;
@@ -31,7 +33,8 @@ redirects, each one a url the request may take. `authorization` and `secret_head
 origin, its scheme, host and port: a redirect anywhere else is followed without them. `header_lines` go to every hop,
 which is why no credential may be among them: an API key belongs in `secret_header_lines`. Hosts are compared with A to
 Z folded and nothing else, and a literal address by its bytes. A redirect from a host that is not loopback to one that
-is is refused whether or not a proxy is named, so a remote server can never make the client read a local service. Both
+is is refused whether or not a proxy is named. That rule reads how a host is written, not what it resolves to: a name
+resolving to 127.0.0.1 is followed, so a remote server can still lead the client to a local service through one. Both
 stacks follow redirects by hand to hold these rules exactly, whatever the libcurl version. A HEAD request is answered
 without a body, whatever length its answer declares.
 
@@ -45,7 +48,8 @@ without a body, whatever length its answer declares.
   leave the destination as it stood. A 304 to a request that carried no validator is refused. The partial file is named
   per process, per call and by a random part, and created only where nothing stands, never through a link at its name;
   something planted there makes the fetch UNWRITABLE. On POSIX it is created readable by its owner alone (mode 0600),
-  and the file put in place keeps that mode. Lifted from `spisor/library`'s `runtime/src/fetch.c`.
+  and the file is given the mode any file the process creates would have, 0666 less the umask, just before it is put
+  in place; on Windows it inherits its folder's access rules. Lifted from `spisor/library`'s `runtime/src/fetch.c`.
 - `download_fetch_streamed` hands the answer to a `download_stream` of three callbacks: `head` once with the final
   status and the asked headers, `bytes` with each chunk as it arrives and of any final status (so a provider's error
   body reaches it too), and `end` once with the settled answer before the call returns. Either of the first two

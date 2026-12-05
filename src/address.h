@@ -18,14 +18,16 @@ typedef struct host_address {
 
 /**
  * Reads the length bytes of host as a url writes one: an IPv6 literal in brackets, an IPv4 literal in its standard
- * dotted form, or a name of letters, digits, hyphens and dots (and, with allow_unicode, UTF-8 bytes past ASCII).
- * Anything else is HOST_INVALID, a numeric host in any other form included.
+ * dotted form, or a name of ASCII letters, digits, hyphens and dots. Anything else is HOST_INVALID, a numeric host in
+ * any other form and any byte past ASCII included.
  *
  * @implNote A host whose last label starts with a digit is read as an address and must be the standard dotted form:
  * resolvers read `2130706433`, `0x7f000001`, `0177.0.0.1` and `127.1` as 127.0.0.1, so any other numeric spelling
- * would carry a loopback address past a check that compares text.
+ * would carry a loopback address past a check that compares text. A byte past ASCII is refused for the same reason:
+ * WinHTTP (measured) and a libcurl built with IDN map fullwidth letters, digits and stops onto ASCII before they
+ * connect, so a fullwidth localhost or 127.0.0.1 reaches loopback; a caller gives an international name as punycode.
  */
-host_address download_read_host(const char *host, size_t length, int allow_unicode);
+host_address download_read_host(const char *host, size_t length);
 
 /**
  * Whether the host is this machine: the name localhost or one under it, any IPv4 127/8 or 0.0.0.0, and any IPv6

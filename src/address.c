@@ -138,10 +138,9 @@ static int read_ipv6(const char *text, size_t length, unsigned char out[16]) {
     return 1;
 }
 
-static int is_name_byte(char character, int allow_unicode) {
-    unsigned char byte = (unsigned char)character;
-    return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || is_digit(character) || byte == '-' ||
-           byte == '.' || (allow_unicode && byte >= 0x80);
+static int is_name_byte(char character) {
+    return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') || is_digit(character) ||
+           character == '-' || character == '.';
 }
 
 /** The last label of a name, a single trailing dot aside. */
@@ -154,17 +153,17 @@ static const char *last_label(const char *host, size_t length) {
     return host + start;
 }
 
-static int is_name(const char *host, size_t length, int allow_unicode) {
+static int is_name(const char *host, size_t length) {
     for (size_t index = 0; index < length; index++) {
         int empty_label = host[index] == '.' && (index == 0 || host[index - 1] == '.');
-        if (!is_name_byte(host[index], allow_unicode) || empty_label) {
+        if (!is_name_byte(host[index]) || empty_label) {
             return 0;
         }
     }
     return length > 0 && !(length == 1 && host[0] == '.');
 }
 
-host_address download_read_host(const char *host, size_t length, int allow_unicode) {
+host_address download_read_host(const char *host, size_t length) {
     host_address read;
     memset(&read, 0, sizeof read);
     read.kind = HOST_INVALID;
@@ -172,7 +171,7 @@ host_address download_read_host(const char *host, size_t length, int allow_unico
         read.kind = read_ipv6(host + 1, length - 2, read.bytes) ? HOST_IPV6 : HOST_INVALID;
         return read;
     }
-    if (!is_name(host, length, allow_unicode)) {
+    if (!is_name(host, length)) {
         return read;
     }
     if (is_digit(*last_label(host, length))) {

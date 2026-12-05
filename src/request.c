@@ -136,7 +136,7 @@ int download_split_proxy(const char *proxy, char *host, size_t host_capacity, un
     const char *colon = strchr(closing != NULL ? closing : authority, ':');
     size_t host_length = colon == NULL ? 0 : (size_t)(colon - authority);
     if (host_length == 0 || host_length >= host_capacity ||
-        download_read_host(authority, host_length, 0).kind == HOST_INVALID) {
+        download_read_host(authority, host_length).kind == HOST_INVALID) {
         return 0;
     }
     const char *digits = colon + 1;

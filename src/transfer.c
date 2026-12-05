@@ -1,8 +1,8 @@
 #include "transfer.h"
 #include "memory_internal.h"
 #include "request.h"
+#include "text.h"
 
-#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -48,14 +48,14 @@ void download_out_of_memory(download_answer *answer) {
 }
 
 int download_answer_start(download_answer *answer) {
-    if (answer->size < sizeof *answer) {
+    if (answer->size < DOWNLOAD_ANSWER_FIRST_SHAPE) {
         if (answer->size >= offsetof(download_answer, outcome) + sizeof answer->outcome) {
             answer->outcome = DOWNLOAD_REFUSED;
         }
         return 0;
     }
     uint32_t size = answer->size;
-    memset(answer, 0, sizeof *answer);
+    memset(answer, 0, size < sizeof *answer ? size : sizeof *answer);
     answer->size = size;
     answer->outcome = DOWNLOAD_REFUSED;
     return 1;
@@ -84,6 +84,13 @@ static int start_values(transfer *state) {
     return 1;
 }
 
+void download_read_request(const download_request *request, download_request *full) {
+    size_t covered = request->size < sizeof *full ? request->size : sizeof *full;
+    memset(full, 0, sizeof *full);
+    memcpy(full, request, covered);
+    full->size = (uint32_t)sizeof *full;
+}
+
 int transfer_start(transfer *state, const download_request *request, download_answer *answer,
                    const transfer_consumer *consumer) {
     memset(state, 0, sizeof *state);
@@ -93,12 +100,12 @@ int transfer_start(transfer *state, const download_request *request, download_an
     if (!download_answer_start(answer)) {
         return 0;
     }
-    if (request == NULL || request->size < sizeof *request) {
+    if (request == NULL || request->size < DOWNLOAD_REQUEST_FIRST_SHAPE) {
         download_refuse(answer, "send a request whose size covers its first shape",
                         "the request is smaller than its first shape");
         return 0;
     }
-    memcpy(&state->request, request, sizeof state->request);
+    download_read_request(request, &state->request);
     if (!download_request_is_usable(&state->request, answer)) {
         return 0;
     }
@@ -122,15 +129,7 @@ void transfer_begin_response(transfer *state, long status) {
 }
 
 static int names(const char *name, size_t length, const char *wanted) {
-    if (length != strlen(wanted)) {
-        return 0;
-    }
-    for (size_t index = 0; index < length; index++) {
-        if (tolower((unsigned char)name[index]) != tolower((unsigned char)wanted[index])) {
-            return 0;
-        }
-    }
-    return 1;
+    return download_equal_ignoring_case(name, length, wanted);
 }
 
 /** The value without the blanks and line ends around it. */
@@ -201,7 +200,8 @@ static int passes_limit(const transfer *state, uint64_t total) {
 }
 
 static transfer_stop judge_head(transfer *state) {
-    int wants_body = state->status != 304 && (is_success(state->status) || state->consumer.takes_every_status);
+    int wants_body = state->status != 304 && !download_request_is_head(&state->request) &&
+                     (is_success(state->status) || state->consumer.takes_every_status);
     if (wants_body && state->declared_known && passes_limit(state, state->declared)) {
         return STOP_TOO_LARGE;
     }
@@ -255,6 +255,7 @@ void transfer_settle_completed(transfer *state) {
     if (state->status == 304) {
         answer->outcome = DOWNLOAD_NOT_MODIFIED;
     } else if (state->declared_known && state->bytes != state->declared && state->status != 204 &&
+               !download_request_is_head(&state->request) &&
                (is_success(state->status) || state->consumer.takes_every_status)) {
         transfer_settle_cut(state, DOWNLOAD_CUT_SHORT);
     } else if (!is_success(state->status)) {

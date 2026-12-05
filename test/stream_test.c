@@ -22,6 +22,7 @@
 #define CALL_LIMIT 64
 #define STEADY_IDLE_MILLISECONDS 1500u
 #define STEADY_PAUSE_MILLISECONDS 500u
+#define STOP_ROUNDS 40u
 
 static const char *const parts[] = {"data: one\n\n", "data: two\n\n", "data: three\n\n", NULL};
 static const char *const stalled_parts[] = {"data: first\n\n", "data: never\n\n", NULL};
@@ -196,6 +197,49 @@ static void a_token_stops_the_transfer_from_another_thread(unsigned short port) 
     download_cancel_release(token);
 }
 
+/**
+ * Stops many transfers from another thread at moments spread over connecting, sending, waiting for the head and
+ * streaming. It cannot prove a handle is never used after it is gone, but under the sanitizers and on WinHTTP's own
+ * checks such a use would show as a crash or a wrong outcome; each stop must end its transfer as CANCELLED, promptly.
+ */
+static void many_stops_at_every_moment_each_end_their_transfer(unsigned short port) {
+    char url[128];
+    path_url(url, sizeof url, port, "/stalled");
+    unsigned worst = 0;
+    for (unsigned round = 0; round < STOP_ROUNDS; round++) {
+        download_cancel *token = download_cancel_create();
+        CHECK(token != NULL);
+        if (token == NULL) {
+            return;
+        }
+        download_request request = request_for(url, 0);
+        request.idle_milliseconds = LONG_STALL_MILLISECONDS * 2;
+        request.cancel = token;
+        delayed_stop stop = {token, (round * 7u) % 60u};
+        test_thread_start start = {stop_later, &stop};
+        test_thread thread;
+        heard listener;
+        memset(&listener, 0, sizeof listener);
+        unsigned long long started = http_now_milliseconds();
+        CHECK(test_thread_run(&thread, &start));
+        download_answer answer = stream_into(&listener, &request);
+        unsigned elapsed = (unsigned)(http_now_milliseconds() - started);
+        test_thread_join(thread);
+        worst = elapsed > worst ? elapsed : worst;
+        if (answer.outcome != DOWNLOAD_CANCELLED || listener.ends != 1) {
+            fprintf(stderr, "round %u, stopped after %u ms: outcome %d, %d ends: %s\n", round, stop.delay,
+                    (int)answer.outcome, listener.ends, answer.detail);
+            check_failures++;
+        }
+        download_answer_release(&answer);
+        download_cancel_release(token);
+    }
+    if (worst >= MARGIN_MILLISECONDS + 60u) {
+        fprintf(stderr, "the slowest of %u stops took %u ms\n", STOP_ROUNDS, worst);
+    }
+    CHECK(worst < MARGIN_MILLISECONDS + 60u);
+}
+
 static void a_token_in_use_is_refused_to_a_second_transfer(unsigned short port) {
     char url[128];
     char second_url[128];
@@ -359,6 +403,7 @@ int main(void) {
     run_alone(a_sink_answering_stop_ends_the_transfer);
     run_alone(a_token_stops_the_transfer_from_another_thread);
     run_alone(a_token_in_use_is_refused_to_a_second_transfer);
+    run_alone(many_stops_at_every_moment_each_end_their_transfer);
     run_alone(an_idle_stream_is_cut);
     run_alone(a_stream_that_keeps_sending_outlives_its_idle_deadline);
     run_alone(a_status_body_is_streamed_too);

@@ -9,6 +9,7 @@
 #include <string.h>
 
 #define LOCK_FOLDER "locks"
+#define STORE_FIND_WAIT_MILLISECONDS 30000u
 #define BUSY_FIX "try again once the other process has finished fetching it"
 
 /** folder joined with up to two names below it, NULL when memory ran out. */
@@ -21,7 +22,71 @@ static char *joined(const char *folder, const char *first, const char *second) {
     return path;
 }
 
-download_store_lookup download_store_find(const char *directory, const char *sha256, char **out_path) {
+typedef enum stored_state {
+    STORED_VERIFIED,
+    STORED_NONE,
+    STORED_OTHER_BYTES,
+    STORED_UNREADABLE,
+    STORED_OUT_OF_MEMORY
+} stored_state;
+
+static stored_state judge(const char *path, const char *sha256) {
+    int exists = download_file_exists(path);
+    if (exists <= 0) {
+        return exists < 0 ? STORED_OUT_OF_MEMORY : STORED_NONE;
+    }
+    char present[DOWNLOAD_SHA256_HEX_SIZE];
+    hash_result hashed = download_hash_file(path, present);
+    if (hashed != HASHED) {
+        return hashed == HASH_OUT_OF_MEMORY ? STORED_OUT_OF_MEMORY : STORED_UNREADABLE;
+    }
+    return strcmp(present, sha256) == 0 ? STORED_VERIFIED : STORED_OTHER_BYTES;
+}
+
+static lock_result lock_hash(const char *directory, const char *sha256, unsigned wait, download_file_lock **out_lock);
+
+/** Removes a file holding other bytes; ABSENT once it is gone. */
+static download_store_lookup remove_other_bytes(const char *path) {
+    int removed = download_remove_file(path);
+    return removed > 0 ? DOWNLOAD_STORE_ABSENT : removed < 0 ? DOWNLOAD_STORE_OUT_OF_MEMORY : DOWNLOAD_STORE_UNREADABLE;
+}
+
+/**
+ * Judges a file found holding other bytes again under the hash's lock, which a holder keeps while it renames the
+ * verified file into place, and removes it only if it still holds them.
+ */
+static stored_state judge_under_lock(const char *directory, const char *sha256, const char *path, int lock_held,
+                                     download_store_lookup *removal) {
+    download_file_lock *lock = NULL;
+    *removal = DOWNLOAD_STORE_ABSENT;
+    if (!lock_held) {
+        lock_result locked = lock_hash(directory, sha256, STORE_FIND_WAIT_MILLISECONDS, &lock);
+        if (locked != LOCK_HELD) {
+            return locked == LOCK_OUT_OF_MEMORY ? STORED_OUT_OF_MEMORY : STORED_UNREADABLE;
+        }
+    }
+    stored_state again = judge(path, sha256);
+    if (again == STORED_OTHER_BYTES) {
+        *removal = remove_other_bytes(path);
+    }
+    download_unlock_file(lock);
+    return again;
+}
+
+static download_store_lookup lookup_of(stored_state state) {
+    switch (state) {
+    case STORED_VERIFIED:
+        return DOWNLOAD_STORE_PRESENT;
+    case STORED_UNREADABLE:
+        return DOWNLOAD_STORE_UNREADABLE;
+    case STORED_OUT_OF_MEMORY:
+        return DOWNLOAD_STORE_OUT_OF_MEMORY;
+    default:
+        return DOWNLOAD_STORE_ABSENT;
+    }
+}
+
+static download_store_lookup find(const char *directory, const char *sha256, int lock_held, char **out_path) {
     *out_path = NULL;
     if (directory == NULL || !download_sha256_is_hex(sha256)) {
         return DOWNLOAD_STORE_UNREADABLE;
@@ -30,26 +95,28 @@ download_store_lookup download_store_find(const char *directory, const char *sha
     if (path == NULL) {
         return DOWNLOAD_STORE_OUT_OF_MEMORY;
     }
-    int exists = download_file_exists(path);
-    char present[DOWNLOAD_SHA256_HEX_SIZE];
-    hash_result hashed = exists > 0 ? download_hash_file(path, present) : HASH_UNREADABLE;
-    if (exists > 0 && hashed == HASHED && strcmp(present, sha256) == 0) {
+    stored_state state = judge(path, sha256);
+    download_store_lookup removal = DOWNLOAD_STORE_ABSENT;
+    if (state == STORED_OTHER_BYTES) {
+        state = judge_under_lock(directory, sha256, path, lock_held, &removal);
+    }
+    download_store_lookup found = state == STORED_OTHER_BYTES ? removal : lookup_of(state);
+    if (found == DOWNLOAD_STORE_PRESENT) {
         *out_path = path;
-        return DOWNLOAD_STORE_PRESENT;
+    } else {
+        download_release(path);
     }
-    if (exists > 0 && hashed == HASHED) {
-        download_remove_file(path);
-    }
-    download_release(path);
-    if (exists < 0 || hashed == HASH_OUT_OF_MEMORY) {
-        return DOWNLOAD_STORE_OUT_OF_MEMORY;
-    }
-    return exists > 0 ? (hashed == HASHED ? DOWNLOAD_STORE_ABSENT : DOWNLOAD_STORE_UNREADABLE) : DOWNLOAD_STORE_ABSENT;
+    return found;
+}
+
+download_store_lookup download_store_find(const char *directory, const char *sha256, char **out_path) {
+    return find(directory, sha256, 0, out_path);
 }
 
 /** Answers a file the store already holds; 1 when it settled the answer, 0 when the store lacks the file. */
-static int answered_from_store(const char *directory, const char *sha256, download_answer *answer, char **out_path) {
-    download_store_lookup found = download_store_find(directory, sha256, out_path);
+static int answered_from_store(const char *directory, const char *sha256, int lock_held, download_answer *answer,
+                               char **out_path) {
+    download_store_lookup found = find(directory, sha256, lock_held, out_path);
     if (found == DOWNLOAD_STORE_ABSENT) {
         return 0;
     }
@@ -94,7 +161,7 @@ static lock_result lock_hash(const char *directory, const char *sha256, unsigned
 
 static void fetch_holding_lock(const char *directory, const download_request *request, const char *sha256,
                                download_answer *answer, char **out_path) {
-    if (answered_from_store(directory, sha256, answer, out_path)) {
+    if (answered_from_store(directory, sha256, 1, answer, out_path)) {
         return;
     }
     char *path = joined(directory, sha256, NULL);
@@ -121,7 +188,7 @@ void download_store_fetch(const char *directory, const download_request *request
                         "a store fetch names no folder or no usable sha256");
         return;
     }
-    if (answered_from_store(directory, sha256, answer, out_path)) {
+    if (answered_from_store(directory, sha256, 0, answer, out_path)) {
         return;
     }
     download_file_lock *lock = NULL;

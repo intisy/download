@@ -153,6 +153,38 @@ static void an_unusable_order_is_refused(void) {
     CHECK(answer.outcome == DOWNLOAD_REFUSED);
 }
 
+/**
+ * Something planted where the partial file is to be created is never written through: a link there would carry the
+ * body into whatever file it names, a refused hash or not, and a plain file there would be overwritten. The partial
+ * file is created only where nothing stands, so the fetch is refused as unwritable and both stay as they were.
+ */
+static void something_planted_at_the_partial_name_is_never_written_through(void) {
+    char victim[1200];
+    char planted[1300];
+    snprintf(victim, sizeof victim, "%s/victim.txt", folder);
+    snprintf(planted, sizeof planted, "%s.partial-planted", destination);
+    CHECK(scratch_write(victim, "precious contents", 17));
+    int linked = scratch_plant_link(planted, victim);
+    if (!linked) {
+        fprintf(stderr, "this system refuses an unprivileged link, so a plain file is planted instead\n");
+        CHECK(scratch_write(planted, "planted contents", 16));
+    }
+    download_use_partial_suffix("planted");
+    download_answer answer = fetch_path("/file", WRONG_SHA256, NULL, BODY_LENGTH);
+    download_use_partial_suffix(NULL);
+    char contents[64] = "";
+    long length = scratch_read(linked ? victim : planted, contents, sizeof contents - 1);
+    contents[length < 0 ? 0 : length] = 0;
+    if (answer.outcome != DOWNLOAD_UNWRITABLE) {
+        fprintf(stderr, "a planted %s answered outcome %d: %s\n", linked ? "link" : "file", (int)answer.outcome,
+                answer.detail);
+    }
+    CHECK(answer.outcome == DOWNLOAD_UNWRITABLE);
+    check_text(contents, linked ? "precious contents" : "planted contents", "what the planted name leads to");
+    download_answer_release(&answer);
+    scratch_remove(planted);
+}
+
 int main(void) {
     char cut_body[CUT_BODY_LENGTH];
     memset(cut_body, 'c', sizeof cut_body);
@@ -177,6 +209,7 @@ int main(void) {
     a_304_stores_nothing_and_one_never_asked_for_is_refused();
     another_status_stores_nothing();
     an_unusable_order_is_refused();
+    something_planted_at_the_partial_name_is_never_written_through();
     free(http_fixture_stop(server));
     http_fixture_free(server);
     return check_summary("file_test");

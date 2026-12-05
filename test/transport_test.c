@@ -130,7 +130,7 @@ static void a_request_with_no_deadline_is_refused(unsigned short port) {
     char url[128];
     url_of(url, sizeof url, "127.0.0.1", port, "/file");
     download_answer answer = fetch(url, NULL, 0, BODY_LENGTH);
-    CHECK(answer.outcome == DOWNLOAD_REFUSED && strstr(answer.detail, "no deadline") != NULL);
+    CHECK(answer.outcome == DOWNLOAD_REFUSED && strstr(answer.detail, "no usable deadline") != NULL);
     download_answer_release(&answer);
 }
 
@@ -490,6 +490,80 @@ static void a_head_request_is_answered_without_a_body(void) {
     free(log);
 }
 
+/** Runs a GET with secret lines through a redirect to location_host and answers the server's log, freed with free. */
+static char *redirect_with_secret_lines(const char *location_host) {
+    static const char *const secret[] = {"X-Api-Key: key-s3cr3t", "Cookie: session=s3cr3t", NULL};
+    static const char *const shared[] = {"X-Shared: everywhere", NULL};
+    char extra[200];
+    char url[128];
+    http_route routes[2] = {
+        {"/start", 302, extra, "", 0, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL},
+        {"/target", 200, NULL, "ok", 2, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL},
+    };
+    http_fixture *server = http_fixture_start(routes, 2);
+    CHECK(server != NULL);
+    if (server == NULL) {
+        return NULL;
+    }
+    unsigned short port = http_fixture_port(server);
+    snprintf(extra, sizeof extra, "Location: http://%s:%u/target\r\n", location_host, (unsigned)port);
+    url_of(url, sizeof url, "127.0.0.1", port, "/start");
+    download_request request = limited_request_for(url, 5000, 16);
+    request.secret_header_lines = secret;
+    request.header_lines = shared;
+    download_answer answer = send_request(&request);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED);
+    download_answer_release(&answer);
+    char *log = http_fixture_stop(server);
+    http_fixture_free(server);
+    return log;
+}
+
+/** Secret lines reach the url's own origin only; header lines reach every hop. */
+static void secret_header_lines_stay_with_the_url_origin(void) {
+    char *log = redirect_with_secret_lines("localhost");
+    const char *second = log == NULL ? NULL : strstr(log, "GET /target ");
+    CHECK(second != NULL && strstr(log, "X-Api-Key: key-s3cr3t\r\n") != NULL && strstr(second, "s3cr3t") == NULL);
+    CHECK(second != NULL && strstr(second, "X-Shared: everywhere\r\n") != NULL);
+    free(log);
+    log = redirect_with_secret_lines("127.0.0.1");
+    second = log == NULL ? NULL : strstr(log, "GET /target ");
+    CHECK(second != NULL && strstr(second, "X-Api-Key: key-s3cr3t\r\n") != NULL &&
+          strstr(second, "Cookie: session=s3cr3t\r\n") != NULL);
+    free(log);
+}
+
+/**
+ * A caller built before `secret_header_lines` was appended sends a request sized to the first shape; it is served,
+ * and nothing past its size is read, whatever lies there.
+ */
+static void a_request_sized_to_its_first_shape_is_served_and_read_no_further(void) {
+    const http_route routes[] = {{"/file", 200, NULL, "ok", 2, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL}};
+    http_fixture *server = http_fixture_start(routes, 1);
+    CHECK(server != NULL);
+    if (server == NULL) {
+        return;
+    }
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", http_fixture_port(server), "/file");
+    download_request request = limited_request_for(url, 5000, 16);
+    request.size = (uint32_t)(offsetof(download_request, cancel) + sizeof request.cancel);
+    memset(&request.secret_header_lines, 0xA5, sizeof request.secret_header_lines);
+    download_answer answer = send_request(&request);
+    if (answer.outcome != DOWNLOAD_RECEIVED) {
+        fprintf(stderr, "a first-shape request answered %d: %s\n", (int)answer.outcome, answer.detail);
+    }
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.bytes == 2);
+    download_answer_release(&answer);
+    download_request smaller = limited_request_for(url, 5000, 16);
+    smaller.size = (uint32_t)offsetof(download_request, cancel);
+    answer = send_request(&smaller);
+    CHECK(answer.outcome == DOWNLOAD_REFUSED && strstr(answer.detail, "first shape") != NULL);
+    download_answer_release(&answer);
+    free(http_fixture_stop(server));
+    http_fixture_free(server);
+}
+
 static void header_lines_are_sent(void) {
     char url[128];
     const http_route routes[] = {{"/file", 200, NULL, "ok", 2, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL}};
@@ -642,6 +716,8 @@ int main(void) {
     a_deadline_past_the_largest_int_is_refused_unsent();
     a_url_holding_a_blank_or_a_control_character_is_refused_unsent();
     a_head_request_is_answered_without_a_body();
+    secret_header_lines_stay_with_the_url_origin();
+    a_request_sized_to_its_first_shape_is_served_and_read_no_further();
 #if defined(_WIN32)
     a_handle_the_deadline_closed_is_never_read_and_a_settled_answer_stands();
 #else

@@ -52,7 +52,7 @@ typedef struct transfer {
 int transfer_start(transfer *state, const download_request *request, download_answer *answer,
                    const transfer_consumer *consumer);
 
-/** Forgets the last response's head, as a redirect or a 1xx does before the next one; 0 when memory ran out. */
+/** Forgets the last response's head, as a redirect or a 1xx does before the next one, and takes status as the new one's. */
 void transfer_begin_response(transfer *state, long status);
 
 /** Keeps one response header when it is a validator or a name the request asked for; 0 when memory ran out. */

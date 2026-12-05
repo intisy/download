@@ -778,9 +778,23 @@ static int allows_plain_http(const transfer *state) {
     return download_plain_http_is_allowed() && state->request.proxy == NULL;
 }
 
+/** Whether the request's rules let it take url, read as UTF-8: through a proxy, never to a loopback host. */
+static split_result check_followable(const transfer *state, const wchar_t *url) {
+    char *narrow = to_utf8(url);
+    if (narrow == NULL) {
+        return SPLIT_OUT_OF_MEMORY;
+    }
+    int follows = download_may_follow(&state->request, narrow);
+    download_release(narrow);
+    return follows ? SPLIT_OK : SPLIT_MALFORMED;
+}
+
 /** Splits the hop's url; 0 with the answer settled when it cannot be taken. */
 static int split_hop(transfer *state, int hop_index, wchar_t *current, url_parts *parts) {
     split_result split = split_url(allows_plain_http(state), current, parts);
+    if (split == SPLIT_OK) {
+        split = check_followable(state, parts->wide_url);
+    }
     if (split == SPLIT_OK) {
         return 1;
     }

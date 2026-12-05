@@ -163,21 +163,31 @@ static int ends_with_ignoring_case(const char *text, const char *suffix) {
 }
 
 int download_is_loopback_host(const char *host) {
-    return starts_with_ignoring_case(host, "localhost") ? host[9] == 0 || host[9] == '.'
+    if (host[0] == '[') {
+        host++;
+    }
+    return starts_with_ignoring_case(host, "localhost") ? host[9] == 0 || (host[9] == '.' && host[10] == 0)
            : ends_with_ignoring_case(host, ".localhost") || strncmp(host, "127.", 4) == 0 ||
-               strcmp(host, "[::1]") == 0 || starts_with_ignoring_case(host, "[::ffff:127.") ||
+               strncmp(host, "::1", 3) == 0 || starts_with_ignoring_case(host, "::ffff:127.") ||
                strcmp(host, "0.0.0.0") == 0;
 }
 
 /**
  * @implNote WinHTTP goes straight to a loopback host whatever proxy is named and whatever bypass list it is given
  * (measured on Windows 11 with an empty list and with `<-loopback>`), so a proxied request to one is refused on every
- * platform: a request that names a proxy never goes around it.
+ * platform, and so is a redirect to one: a request that names a proxy never goes around it.
  */
-static int names_reachable_target(const download_request *request) {
+static int names_reachable_target(const char *url) {
     char host[256];
     unsigned port;
-    return download_url_origin(request->url, host, sizeof host, &port) && !download_is_loopback_host(host);
+    return download_url_origin(url, host, sizeof host, &port) && !download_is_loopback_host(host);
+}
+
+int download_may_follow(const download_request *request, const char *url) {
+    if (request->proxy == NULL) {
+        return download_is_network_url(url);
+    }
+    return download_is_https_url(url) && names_reachable_target(url);
 }
 
 static int is_usable_proxy(const download_request *request) {
@@ -188,8 +198,8 @@ static int is_usable_proxy(const download_request *request) {
     }
     int credentials_whole = (request->proxy_user == NULL) == (request->proxy_password == NULL) &&
                             (request->proxy_user == NULL || strchr(request->proxy_user, ':') == NULL);
-    return download_split_proxy(request->proxy, host, sizeof host, &port) && download_is_https_url(request->url) &&
-           credentials_whole && names_reachable_target(request);
+    return download_split_proxy(request->proxy, host, sizeof host, &port) && credentials_whole &&
+           download_may_follow(request, request->url);
 }
 
 int download_request_is_usable(const download_request *request, download_answer *answer) {

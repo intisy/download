@@ -20,9 +20,12 @@
 #define MARGIN_MILLISECONDS 1500u
 #define RECEIVED_LIMIT 4096
 #define CALL_LIMIT 64
+#define STEADY_IDLE_MILLISECONDS 1500u
+#define STEADY_PAUSE_MILLISECONDS 500u
 
 static const char *const parts[] = {"data: one\n\n", "data: two\n\n", "data: three\n\n", NULL};
 static const char *const stalled_parts[] = {"data: first\n\n", "data: never\n\n", NULL};
+static const char *const steady_parts[] = {"1\n", "2\n", "3\n", "4\n", "5\n", "6\n", "7\n", NULL};
 
 /** What a stream heard: the head, each chunk's arrival time and the text, and the settled answer. */
 typedef struct heard {
@@ -239,6 +242,27 @@ static void an_idle_stream_is_cut(unsigned short port) {
     download_answer_release(&answer);
 }
 
+/** The idle deadline counts from the last byte, not from the start: a stream that keeps sending outlives it. */
+static void a_stream_that_keeps_sending_outlives_its_idle_deadline(unsigned short port) {
+    char url[128];
+    path_url(url, sizeof url, port, "/steady");
+    download_request request = request_for(url, 0);
+    request.idle_milliseconds = STEADY_IDLE_MILLISECONDS;
+    heard listener;
+    memset(&listener, 0, sizeof listener);
+    unsigned long long started = http_now_milliseconds();
+    download_answer answer = stream_into(&listener, &request);
+    unsigned long long elapsed = http_now_milliseconds() - started;
+    if (answer.outcome != DOWNLOAD_RECEIVED) {
+        fprintf(stderr, "a steady stream answered outcome %d after %llu ms: %s\n", (int)answer.outcome, elapsed,
+                answer.detail);
+    }
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED);
+    CHECK(elapsed > STEADY_IDLE_MILLISECONDS);
+    check_text(listener.text, "1\n2\n3\n4\n5\n6\n7\n", "steady text");
+    download_answer_release(&answer);
+}
+
 static void a_status_body_is_streamed_too(unsigned short port) {
     char url[128];
     path_url(url, sizeof url, port, "/busy");
@@ -283,6 +307,7 @@ static const http_route routes[] = {
     {"/events", 200, "Content-Type: text/event-stream\r\n", NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL,
      PART_PAUSE_MILLISECONDS, 0, parts},
     {"/stalled", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, LONG_STALL_MILLISECONDS, 0, stalled_parts},
+    {"/steady", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, STEADY_PAUSE_MILLISECONDS, 0, steady_parts},
     {"/busy", 503, NULL, "{\"error\":\"busy\"}", 16, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL},
     {"/large", 200, NULL, large, sizeof large, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL},
     {"/undeclared", 200, NULL, large, sizeof large, HTTP_ROUTE_UNTIL_CLOSE, NULL, NULL, 0, 0, NULL},
@@ -311,6 +336,7 @@ int main(void) {
     run_alone(a_token_stops_the_transfer_from_another_thread);
     run_alone(a_token_in_use_is_refused_to_a_second_transfer);
     run_alone(an_idle_stream_is_cut);
+    run_alone(a_stream_that_keeps_sending_outlives_its_idle_deadline);
     run_alone(a_status_body_is_streamed_too);
     run_alone(a_declared_length_past_the_limit_is_refused_before_reading);
     run_alone(an_undeclared_body_past_the_limit_is_stopped_at_it);

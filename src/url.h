@@ -16,7 +16,8 @@ typedef struct download_origin {
 
 /**
  * Reads url's origin; 0 when url is not one the library takes at all: a scheme other than http or https, a blank, a
- * control character or a backslash anywhere, credentials before the host, a host download_read_host refuses, or a port
+ * control character or a backslash anywhere, credentials before the host, a host download_read_host refuses (any byte
+ * past ASCII among them), or a port
  * outside 1 to 65535. The scheme's own port stands in when the url names none.
  */
 int download_url_origin(const char *url, download_origin *origin);
@@ -30,8 +31,11 @@ int download_url_is_loopback(const char *url);
 /**
  * Whether request may take url, as its first (from NULL) or after a redirect from `from`: a usable https url, or the
  * test hook's http when no proxy is named. A loopback url is never taken through a named proxy, which WinHTTP would go
- * around, and never after a redirect from a host that is not loopback, so a remote server cannot make the client read
- * a local service.
+ * around, and never after a redirect from a host that is not loopback.
+ *
+ * @implNote Loopback is judged by how the host is written, never by what it resolves to: a name that resolves to
+ * 127.0.0.1, as any public DNS name may, is followed. So a redirect cannot name this machine by its address or as
+ * localhost, but a remote server can still lead the client to a local service through such a name.
  */
 int download_may_follow(const download_request *request, const char *from, const char *url);
 

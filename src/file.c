@@ -153,16 +153,21 @@ static int move_into_place(partial_file *partial, const char *destination, const
 
 static void settle_received(partial_file *partial, const char *destination, const char *sha256,
                             download_answer *answer) {
-    int closed = fclose(partial->file) == 0;
-    partial->file = NULL;
-    if (!closed) {
-        refuse_unwritable(answer, destination);
-        return;
-    }
     if (sha256 != NULL && strcmp(answer->sha256, sha256) != 0) {
         download_refuse(answer, "never use it: ask the publisher to correct the file or its pinned hash",
                         "the body has SHA-256 %s, but the request pins %s", answer->sha256, sha256);
         answer->outcome = DOWNLOAD_HASH_MISMATCH;
+        return;
+    }
+    int granted = download_grant_created_mode(partial->file, partial->path);
+    int closed = fclose(partial->file) == 0;
+    partial->file = NULL;
+    if (granted < 0) {
+        download_out_of_memory(answer);
+        return;
+    }
+    if (granted == 0 || !closed) {
+        refuse_unwritable(answer, destination);
         return;
     }
     int moved = move_into_place(partial, destination, answer->sha256);

@@ -65,7 +65,7 @@ int download_url_origin(const char *url, download_origin *origin) {
     }
     memcpy(origin->host, authority, host);
     origin->host[host] = 0;
-    origin->address = download_read_host(origin->host, host, 1);
+    origin->address = download_read_host(origin->host, host);
     if (origin->address.kind == HOST_INVALID) {
         return 0;
     }

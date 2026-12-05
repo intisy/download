@@ -131,6 +131,12 @@ FILE *download_create_file(const char *path, int *out_of_memory) {
     return file;
 }
 
+int download_grant_created_mode(FILE *file, const char *path) {
+    (void)file;
+    (void)path;
+    return 1;
+}
+
 int download_random_text(char out[17]) {
     static const char digits[] = "0123456789abcdef";
     unsigned char bytes[8];

@@ -45,6 +45,32 @@ static void a_url_the_library_does_not_take_has_no_origin(void) {
     }
 }
 
+/**
+ * The stacks map a host past ASCII onto ASCII before they connect: fullwidth `ｌｏｃａｌｈｏｓｔ` and `１２７．０．０．１`, and
+ * `127。0。0。1` with ideographic stops, all reach loopback while reading as names here. So a host holds ASCII alone,
+ * and a caller gives an international name as punycode.
+ */
+static const char *const non_ascii_hosts[] = {
+    "\xEF\xBD\x8C\xEF\xBD\x8F\xEF\xBD\x83\xEF\xBD\x81\xEF\xBD\x8C\xEF\xBD\x88\xEF\xBD\x8F\xEF\xBD\x93\xEF\xBD\x94",
+    "\xEF\xBC\x91\xEF\xBC\x92\xEF\xBC\x97\xEF\xBC\x8E\xEF\xBC\x90\xEF\xBC\x8E\xEF\xBC\x90\xEF\xBC\x8E\xEF\xBC\x91",
+    ("127\xE3\x80\x82" "0\xE3\x80\x82" "0\xE3\x80\x82" "1"),
+    ("l\xC3\xB6" "calhost"),
+    "LOCALHOS\xE2\x84\xAA"};
+
+static void a_host_past_ascii_has_no_origin_first_or_after_a_redirect(void) {
+    download_request direct = request_for("https://example.org/", 5000);
+    for (size_t index = 0; index < sizeof non_ascii_hosts / sizeof non_ascii_hosts[0]; index++) {
+        char url[160];
+        snprintf(url, sizeof url, "https://%s:8443/file", non_ascii_hosts[index]);
+        expect_no_origin(url);
+        if (download_may_follow(&direct, "https://example.org/", url)) {
+            fprintf(stderr, "a redirect to %s should be refused\n", url);
+            check_failures++;
+        }
+    }
+    expect_origin("https://xn--lcalhost-90a.test/", "xn--lcalhost-90a.test", 443);
+}
+
 static void expect_loopback(const char *url, int expected) {
     if (download_url_is_loopback(url) != expected) {
         fprintf(stderr, "%s should %sbe loopback\n", url, expected ? "" : "not ");
@@ -121,6 +147,7 @@ static void a_proxy_host_is_a_name_or_an_address(void) {
 int main(void) {
     an_origin_is_the_host_and_port_a_url_names();
     a_url_the_library_does_not_take_has_no_origin();
+    a_host_past_ascii_has_no_origin_first_or_after_a_redirect();
     loopback_is_every_spelling_of_this_machine();
     an_origin_folds_ascii_letters_only();
     a_redirect_follows_only_where_the_request_may_go();

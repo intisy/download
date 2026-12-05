@@ -26,6 +26,16 @@ int download_move_over(const char *from, const char *to);
  */
 FILE *download_create_file(const char *path, int *out_of_memory);
 
+/**
+ * Gives the file open at path, created owner-only, the mode a file the process creates would have, 0666 less the
+ * umask, as it is about to be put in place; 1 when given, -1 when memory ran out, 0 otherwise. On Windows the file
+ * inherits its folder's access rules when it is created, and nothing is changed here.
+ *
+ * @implNote The umask is read from a file created beside path for that purpose: umask() reads it only by changing it,
+ * for the whole process at once, which another thread creating a file meanwhile would see.
+ */
+int download_grant_created_mode(FILE *file, const char *path);
+
 /** Writes 16 random lowercase hex digits and a NUL from the system's random source; 0 when it cannot be read. */
 int download_random_text(char out[17]);
 

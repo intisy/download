@@ -17,6 +17,7 @@
 #define SECRET_LINE "X-Secret-Line: hidden-header-value"
 #define CREDENTIALS "Basic dXNlcjpwYXNz"
 #define TARGET_HOST "tunnel-target.invalid"
+#define SECRET_KEY "secret-key-only-the-target-may-see"
 
 /**
  * A request through a proxy fixture to a host no resolver knows, so only the proxy can carry it: an answer the proxy
@@ -36,7 +37,9 @@ static void fetch_through(tunnel_run *run, const char *proxy_user, const char *p
     snprintf(proxy, sizeof proxy, "http://127.0.0.1:%u", (unsigned)http_fixture_port(run->proxy));
     download_request request = limited_request_for(url, 10000, 4096);
     request.authorization = SECRET;
+    static const char *const secret_lines[] = {"X-Api-Key: " SECRET_KEY, NULL};
     request.header_lines = lines;
+    request.secret_header_lines = secret_lines;
     request.proxy = proxy;
     request.proxy_user = proxy_user;
     request.proxy_password = proxy_password;
@@ -65,7 +68,9 @@ static void expect_the_proxy_saw_only_tls(const tunnel_run *run) {
     CHECK(run->proxy_log != NULL && strstr(run->proxy_log, "CONNECT " TARGET_HOST ":443 HTTP/1.1\r\n") != NULL);
     CHECK(!run->answer.host_unresolved);
     CHECK(run->proxy_log != NULL && strstr(run->proxy_log, SECRET) == NULL &&
-          strstr(run->proxy_log, "secret-path") == NULL && strstr(run->proxy_log, "hidden-header") == NULL);
+          strstr(run->proxy_log, "secret-path") == NULL && strstr(run->proxy_log, "hidden-header") == NULL &&
+          strstr(run->proxy_log, SECRET_KEY) == NULL);
+    CHECK(!http_bytes_contain(bytes, length, SECRET_KEY));
     CHECK(length >= 5 && bytes[0] == 0x16 && bytes[1] == 0x03);
     CHECK(!http_bytes_contain(bytes, length, "s3cr3t") && !http_bytes_contain(bytes, length, "secret-path") &&
           !http_bytes_contain(bytes, length, "hidden-header") && !http_bytes_contain(bytes, length, "HTTP/1.1"));
@@ -161,7 +166,12 @@ static void a_proxied_request_to_loopback_is_refused_unsent(void) {
                            "127.1.2.3",   "[::1]",              "[0:0:0:0:0:0:0:1]", "[0::1]",
                            "[::0:1]",     "[::]",               "[::ffff:7f00:1]",    "[::ffff:127.0.0.1]",
                            "2130706433",  "0x7f000001",         "0177.0.0.1",         "0",
-                           "127.1"};
+                           "127.1",
+                           "\xEF\xBD\x8C\xEF\xBD\x8F\xEF\xBD\x83\xEF\xBD\x81\xEF\xBD\x8C\xEF\xBD\x88\xEF\xBD\x8F\xEF\xBD\x93"
+                           "\xEF\xBD\x94",
+                           "\xEF\xBC\x91\xEF\xBC\x92\xEF\xBC\x97\xEF\xBC\x8E\xEF\xBC\x90\xEF\xBC\x8E\xEF\xBC\x90\xEF\xBC\x8E"
+                           "\xEF\xBC\x91",
+                           ("127\xE3\x80\x82" "0\xE3\x80\x82" "0\xE3\x80\x82" "1")};
     for (size_t index = 0; index < sizeof hosts / sizeof hosts[0]; index++) {
         expect_loopback_refused(hosts[index], proxy, target, target6);
     }

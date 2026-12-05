@@ -173,11 +173,19 @@ static void a_proxy_that_is_not_an_http_host_and_port_is_refused(void) {
     expect_proxy_refused(url, NULL, "user", "pass");
 }
 
-int main(void) {
+/**
+ * libcurl reads NO_PROXY from the environment, and "*" there would send every request around its proxy; a named proxy
+ * must hold whatever the environment says, so every test here runs under it.
+ */
+static void ask_the_environment_to_bypass_every_proxy(void) {
 #if !defined(_WIN32)
-    unsetenv("NO_PROXY");
-    unsetenv("no_proxy");
+    setenv("NO_PROXY", "*", 1);
+    setenv("no_proxy", "*", 1);
 #endif
+}
+
+int main(void) {
+    ask_the_environment_to_bypass_every_proxy();
     a_tunnel_carries_tls_the_proxy_cannot_read();
     a_proxy_refusing_the_tunnel_is_a_refusal_with_no_direct_connection();
     credentials_reach_the_proxy_on_the_connect();

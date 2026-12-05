@@ -1,0 +1,39 @@
+function(download_test name library)
+    add_executable(${name} ${name}.c ${ARGN})
+    target_link_libraries(${name} PRIVATE ${library})
+    target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    if(WIN32)
+        target_link_libraries(${name} PRIVATE ws2_32)
+    else()
+        target_link_libraries(${name} PRIVATE Threads::Threads)
+    endif()
+    download_strict_warnings(${name})
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES TIMEOUT 180)
+endfunction()
+
+download_test(sha256_test download)
+
+download_test(shipped_test download http_fixture.c)
+
+download_test(transport_test download_test_hooks http_fixture.c)
+if(NOT WIN32)
+    add_library(fake_curl MODULE fake_curl.c)
+    add_dependencies(transport_test fake_curl)
+    target_compile_definitions(transport_test PRIVATE DOWNLOAD_FAKE_CURL="$<TARGET_FILE:fake_curl>")
+endif()
+
+download_test(stream_test download_test_hooks http_fixture.c)
+
+download_test(proxy_test download http_fixture.c)
+
+download_test(memory_test download_test_hooks http_fixture.c)
+
+download_test(file_test download_test_hooks http_fixture.c scratch.c)
+target_compile_definitions(file_test PRIVATE DOWNLOAD_TEST_SCRATCH="${CMAKE_CURRENT_BINARY_DIR}")
+
+download_test(store_test download_test_hooks http_fixture.c scratch.c)
+target_compile_definitions(store_test PRIVATE DOWNLOAD_TEST_SCRATCH="${CMAKE_CURRENT_BINARY_DIR}")
+
+download_test(network_test download http_fixture.c)
+set_tests_properties(network_test PROPERTIES LABELS network)

@@ -1,0 +1,183 @@
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "check.h"
+#include "download/file.h"
+#include "hooks.h"
+#include "http_fixture.h"
+#include "request_support.h"
+#include "scratch.h"
+
+#ifndef DOWNLOAD_TEST_SCRATCH
+#error "DOWNLOAD_TEST_SCRATCH names the folder a test may write into"
+#endif
+
+#define BODY_LENGTH 100000
+#define CUT_BODY_LENGTH 500
+#define ETAG "\"one\""
+#define WRONG_SHA256 "0000000000000000000000000000000000000000000000000000000000000000"
+#define EARLIER "earlier bytes"
+
+static char body[BODY_LENGTH];
+static char body_sha256[DOWNLOAD_SHA256_HEX_SIZE];
+static char folder[1100];
+static char destination[1200];
+static unsigned short port;
+
+static void prepare(void) {
+    for (size_t index = 0; index < BODY_LENGTH; index++) {
+        body[index] = (char)('a' + index % 26);
+    }
+    download_sha256 hash;
+    download_sha256_start(&hash);
+    download_sha256_add(&hash, (const uint8_t *)body, BODY_LENGTH);
+    download_sha256_hex(&hash, body_sha256);
+    char root[1000];
+    snprintf(root, sizeof root, "%s/file-%lu", DOWNLOAD_TEST_SCRATCH, scratch_process_id());
+    scratch_start(root);
+    snprintf(folder, sizeof folder, "%s/bundles", root);
+    snprintf(destination, sizeof destination, "%s/file.bin", folder);
+}
+
+static download_answer fetch_path(const char *path, const char *sha256, const char *etag, uint64_t limit) {
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", port, path);
+    download_request request = limited_request_for(url, 5000, limit);
+    request.etag = etag;
+    download_answer answer = empty_answer();
+    download_fetch_into_file(&request, destination, sha256, &answer);
+    return answer;
+}
+
+static void expect_no_partial(const char *label) {
+    if (scratch_count_named(folder, ".partial-") != 0) {
+        fprintf(stderr, "%s: a partial file is left\n", label);
+        check_failures++;
+    }
+}
+
+static void expect_destination(const char *expected, size_t length, const char *label) {
+    static char read[BODY_LENGTH + 1];
+    long got = scratch_read(destination, read, sizeof read);
+    if (got != (long)length || memcmp(read, expected, length) != 0) {
+        fprintf(stderr, "%s: the destination holds %ld bytes, not the %zu expected\n", label, got, length);
+        check_failures++;
+    }
+}
+
+static void put_earlier_bytes(void) {
+    scratch_write(destination, EARLIER, strlen(EARLIER));
+}
+
+static void a_200_under_its_pin_is_stored_with_its_hash(void) {
+    put_earlier_bytes();
+    download_answer answer = fetch_path("/file", body_sha256, NULL, BODY_LENGTH);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.bytes == BODY_LENGTH);
+    check_text(answer.sha256, body_sha256, "stored hash");
+    check_text(answer.etag, ETAG, "stored etag");
+    expect_destination(body, BODY_LENGTH, "a pinned 200");
+    expect_no_partial("a pinned 200");
+    download_answer_release(&answer);
+}
+
+static void an_unpinned_200_is_stored_reporting_its_hash(void) {
+    download_answer answer = fetch_path("/file", NULL, NULL, BODY_LENGTH);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED);
+    check_text(answer.sha256, body_sha256, "reported hash");
+    expect_no_partial("an unpinned 200");
+    download_answer_release(&answer);
+}
+
+static void a_mismatched_hash_is_refused_and_leaves_the_destination_as_it_stood(void) {
+    put_earlier_bytes();
+    download_answer answer = fetch_path("/file", WRONG_SHA256, NULL, BODY_LENGTH);
+    CHECK(answer.outcome == DOWNLOAD_HASH_MISMATCH);
+    CHECK(strstr(answer.detail, body_sha256) != NULL && strstr(answer.detail, WRONG_SHA256) != NULL);
+    expect_destination(EARLIER, strlen(EARLIER), "a mismatched hash");
+    expect_no_partial("a mismatched hash");
+    download_answer_release(&answer);
+}
+
+static void a_body_cut_off_leaves_nothing(void) {
+    put_earlier_bytes();
+    download_answer answer = fetch_path("/cut", NULL, NULL, BODY_LENGTH);
+    CHECK(answer.outcome == DOWNLOAD_CUT_OFF && answer.cut == DOWNLOAD_CUT_SHORT);
+    expect_destination(EARLIER, strlen(EARLIER), "a body cut off");
+    expect_no_partial("a body cut off");
+    download_answer_release(&answer);
+}
+
+static void a_body_past_the_limit_leaves_nothing(void) {
+    put_earlier_bytes();
+    download_answer answer = fetch_path("/file", body_sha256, NULL, BODY_LENGTH - 1);
+    CHECK(answer.outcome == DOWNLOAD_TOO_LARGE && answer.declared_known);
+    expect_destination(EARLIER, strlen(EARLIER), "a body past the limit");
+    expect_no_partial("a body past the limit");
+    download_answer_release(&answer);
+}
+
+static void a_304_stores_nothing_and_one_never_asked_for_is_refused(void) {
+    put_earlier_bytes();
+    download_answer answer = fetch_path("/file", body_sha256, ETAG, BODY_LENGTH);
+    CHECK(answer.outcome == DOWNLOAD_NOT_MODIFIED);
+    expect_destination(EARLIER, strlen(EARLIER), "a 304");
+    download_answer_release(&answer);
+    answer = fetch_path("/unasked-304", NULL, NULL, BODY_LENGTH);
+    CHECK(answer.outcome == DOWNLOAD_REFUSED && strstr(answer.detail, "carried no etag") != NULL);
+    expect_destination(EARLIER, strlen(EARLIER), "an unasked 304");
+    expect_no_partial("a 304");
+    download_answer_release(&answer);
+}
+
+static void another_status_stores_nothing(void) {
+    download_answer answer = fetch_path("/missing", NULL, NULL, BODY_LENGTH);
+    CHECK(answer.outcome == DOWNLOAD_STATUS && answer.status == 404);
+    expect_no_partial("a 404");
+    download_answer_release(&answer);
+}
+
+static void an_unusable_order_is_refused(void) {
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", port, "/file");
+    download_request request = limited_request_for(url, 5000, BODY_LENGTH);
+    download_answer answer = empty_answer();
+    download_fetch_into_file(&request, "relative/file.bin", NULL, &answer);
+    CHECK(answer.outcome == DOWNLOAD_REFUSED && strstr(answer.detail, "absolute") != NULL);
+    answer = empty_answer();
+    download_fetch_into_file(&request, destination, "ABC", &answer);
+    CHECK(answer.outcome == DOWNLOAD_REFUSED && strstr(answer.detail, "sha256") != NULL);
+    answer = empty_answer();
+    download_fetch_into_file(&request, NULL, NULL, &answer);
+    CHECK(answer.outcome == DOWNLOAD_REFUSED);
+}
+
+int main(void) {
+    char cut_body[CUT_BODY_LENGTH];
+    memset(cut_body, 'c', sizeof cut_body);
+    prepare();
+    const http_route routes[] = {
+        {"/file", 200, NULL, body, BODY_LENGTH, HTTP_ROUTE_BODY_LENGTH, ETAG, NULL, 0, 0, NULL},
+        {"/cut", 200, NULL, cut_body, CUT_BODY_LENGTH, 1000, NULL, NULL, 0, 0, NULL},
+        {"/unasked-304", 304, NULL, "", 0, HTTP_ROUTE_UNTIL_CLOSE, NULL, NULL, 0, 0, NULL},
+    };
+    download_allow_plain_http(1);
+    http_fixture *server = http_fixture_start(routes, sizeof routes / sizeof routes[0]);
+    CHECK(server != NULL);
+    if (server == NULL) {
+        return check_summary("file_test");
+    }
+    port = http_fixture_port(server);
+    a_200_under_its_pin_is_stored_with_its_hash();
+    an_unpinned_200_is_stored_reporting_its_hash();
+    a_mismatched_hash_is_refused_and_leaves_the_destination_as_it_stood();
+    a_body_cut_off_leaves_nothing();
+    a_body_past_the_limit_leaves_nothing();
+    a_304_stores_nothing_and_one_never_asked_for_is_refused();
+    another_status_stores_nothing();
+    an_unusable_order_is_refused();
+    free(http_fixture_stop(server));
+    http_fixture_free(server);
+    return check_summary("file_test");
+}

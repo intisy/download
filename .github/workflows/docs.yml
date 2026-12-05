@@ -1,0 +1,30 @@
+name: Docs
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 5 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+    uses: intisy/tarn/.github/workflows/check-docs.yml@e13b05f37b20ecfcb9a1e09d42cb92d6af804465
+    with:
+      standard-ref: e13b05f37b20ecfcb9a1e09d42cb92d6af804465
+      mode: check
+
+  warn:
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    permissions:
+      contents: read
+      issues: write
+    uses: intisy/tarn/.github/workflows/check-docs.yml@e13b05f37b20ecfcb9a1e09d42cb92d6af804465
+    with:
+      standard-ref: e13b05f37b20ecfcb9a1e09d42cb92d6af804465
+      mode: warn
+      default-branch: ${{ github.ref_name }}

@@ -1,0 +1,22 @@
+The tests. Every rule of the design is a test against `http_fixture.c`, a loopback HTTP/1.1 server on its own thread that answers routes (whole, cut short, stalled, dripped byte by byte, or chunked with pauses for a server-sent event stream) and doubles as a CONNECT proxy that refuses, records its tunnel, demands credentials, or relays to a real host. The server takes one connection at a time and notices a client that has gone, so a test that stops early never leaves the next one waiting. Each regression test was first shown red by putting its defect back into the one source file that prevents it, watching the test fail, and restoring that file; the runs are recorded in the commit that added the tests. `network_test` alone reaches the internet and carries the `network` label.
+
+<!-- generated: source-children -->
+- [CMakeLists.txt](../../../test/CMakeLists.txt) - one executable per test, which library each links (the shipped one or the test-hooks one), and the stand-in libcurl
+- [check.h](../../../test/check.h) - the CHECK macro and the summary each test ends with
+- [fake_curl.c](../../../test/fake_curl.c) - a stand-in libcurl that reports a stopped transfer as macOS does and any version a test names
+- [file_test.c](../../../test/file_test.c) - the file path: the pinned hash, the partial file never left, the destination kept on every failure
+- [http_fixture.c](../../../test/http_fixture.c) - the loopback server and CONNECT proxy
+- [http_fixture.h](../../../test/http_fixture.h) - the routes and proxy modes a test describes
+- [memory_test.c](../../../test/memory_test.c) - every allocation a fetch makes, failed one at a time, answers OUT_OF_MEMORY carrying nothing
+- [network_test.c](../../../test/network_test.c) - a pinned file fetched over the real stack, directly and through a relayed tunnel
+- [proxy_test.c](../../../test/proxy_test.c) - the tunnel the proxy cannot read, a refused tunnel, credentials, and every proxy that is refused
+- [request_support.h](../../../test/request_support.h) - building a request and an empty answer
+- [scratch.c](../../../test/scratch.c) - the scratch folders the file and store tests write into
+- [scratch.h](../../../test/scratch.h) - those scratch helpers
+- [sha256_test.c](../../../test/sha256_test.c) - SHA-256 against the FIPS vectors
+- [shipped_test.c](../../../test/shipped_test.c) - the shipped library refusing plain http and other schemes
+- [store_test.c](../../../test/store_test.c) - two processes fetching one hash download it once, and a store file holding other bytes is removed
+- [stream_test.c](../../../test/stream_test.c) - chunks as they arrive, a stop from the sink and from a token, the idle cut, and the limit on a stream
+- [thread_support.h](../../../test/thread_support.h) - starting and joining a thread on both platforms
+- [transport_test.c](../../../test/transport_test.c) - the transport rules lifted from naula: validators, statuses, deadlines, redirects, writes, headers
+<!-- end generated -->

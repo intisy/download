@@ -174,13 +174,20 @@ static int are_deadlines_usable(const download_request *request) {
            request->connect_milliseconds <= largest;
 }
 
+static void refuse_url(const download_request *request, download_answer *answer) {
+    const char *fix = "name the file by an https url with a host name or address and no blank, control character or "
+                      "credentials, and no loopback host through a proxy";
+    const char *url = request->url == NULL ? "(no url)" : request->url;
+    if (request->proxy != NULL) {
+        download_refuse(answer, fix, "%s is not a url a request through the proxy %s may reach", url, request->proxy);
+    } else {
+        download_refuse(answer, fix, "%s is not a usable https url", url);
+    }
+}
+
 int download_request_is_usable(const download_request *request, download_answer *answer) {
     if (request->url == NULL || !download_may_follow(request, NULL, request->url)) {
-        download_refuse(answer,
-                        "name the file by an https url with a host name or address and no blank, control character "
-                        "or credentials, and no loopback host through a proxy",
-                        "%s is not a usable https url, or not one this request may reach",
-                        request->url == NULL ? "(no url)" : request->url);
+        refuse_url(request, answer);
         return 0;
     }
     if (!is_usable_body(request) || !are_headers(request)) {

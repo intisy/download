@@ -15,9 +15,11 @@ The tests. Every rule of the design is a test against `http_fixture.c`, a loopba
 - [scratch.c](../../../test/scratch.c) - the scratch folders the file and store tests write into
 - [scratch.h](../../../test/scratch.h) - those scratch helpers
 - [sha256_test.c](../../../test/sha256_test.c) - SHA-256 against the FIPS vectors
+- [shipped_hook_probe.c](../../../test/shipped_hook_probe.c) - a call to a test hook, linked against the shipped library to prove it carries none
 - [shipped_test.c](../../../test/shipped_test.c) - the shipped library refusing plain http and other schemes
 - [store_test.c](../../../test/store_test.c) - two processes fetching one hash download it once, and a store file holding other bytes is removed
 - [stream_test.c](../../../test/stream_test.c) - chunks as they arrive, a stop from the sink and from a token, the idle cut, and the limit on a stream
+- [system_proxy_test.c](../../../test/system_proxy_test.c) - on Windows, a system proxy's refusal of the tunnel answered as a refusal, not the target's status
 - [thread_support.h](../../../test/thread_support.h) - starting and joining a thread on both platforms
 - [transport_test.c](../../../test/transport_test.c) - the transport rules lifted from naula: validators, statuses, deadlines, redirects, writes, headers
 <!-- end generated -->

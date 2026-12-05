@@ -108,7 +108,7 @@ static void a_proxy_host_is_a_name_or_an_address(void) {
     CHECK(download_split_proxy("http://[2001:db8::1]:8080", host, sizeof host, &port));
     check_text(host, "[2001:db8::1]", "an IPv6 proxy host");
     const char *refused[] = {"http://http=127.0.0.1:3128", "http://a;b:3128", "http://a b:3128", "http://a_b:3128",
-                             "http://0x7f000001:3128", "http://\xD1\x80" "ay.test:3128", "http://[::1:3128",
+                             "http://0x7f000001:3128", ("http://\xD1\x80" "ay.test:3128"), "http://[::1:3128",
                              "http://example.org", "http://example.org:0", "http://example.org:3128/path"};
     for (size_t index = 0; index < sizeof refused / sizeof refused[0]; index++) {
         if (download_split_proxy(refused[index], host, sizeof host, &port)) {

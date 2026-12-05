@@ -29,7 +29,8 @@ download_test(stream_test download_test_hooks http_fixture.c)
 
 download_test(proxy_test download http_fixture.c)
 
-download_test(memory_test download_test_hooks http_fixture.c)
+download_test(memory_test download_test_hooks http_fixture.c scratch.c)
+target_compile_definitions(memory_test PRIVATE DOWNLOAD_TEST_SCRATCH="${CMAKE_CURRENT_BINARY_DIR}")
 
 download_test(file_test download_test_hooks http_fixture.c scratch.c)
 target_compile_definitions(file_test PRIVATE DOWNLOAD_TEST_SCRATCH="${CMAKE_CURRENT_BINARY_DIR}")

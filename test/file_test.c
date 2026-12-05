@@ -158,9 +158,9 @@ int main(void) {
     memset(cut_body, 'c', sizeof cut_body);
     prepare();
     const http_route routes[] = {
-        {"/file", 200, NULL, body, BODY_LENGTH, HTTP_ROUTE_BODY_LENGTH, ETAG, NULL, 0, 0, NULL},
-        {"/cut", 200, NULL, cut_body, CUT_BODY_LENGTH, 1000, NULL, NULL, 0, 0, NULL},
-        {"/unasked-304", 304, NULL, "", 0, HTTP_ROUTE_UNTIL_CLOSE, NULL, NULL, 0, 0, NULL},
+        {"/file", 200, NULL, body, BODY_LENGTH, HTTP_ROUTE_BODY_LENGTH, ETAG, NULL, 0, 0, NULL, NULL},
+        {"/cut", 200, NULL, cut_body, CUT_BODY_LENGTH, 1000, NULL, NULL, 0, 0, NULL, NULL},
+        {"/unasked-304", 304, NULL, "", 0, HTTP_ROUTE_UNTIL_CLOSE, NULL, NULL, 0, 0, NULL, NULL},
     };
     download_allow_plain_http(1);
     http_fixture *server = http_fixture_start(routes, sizeof routes / sizeof routes[0]);

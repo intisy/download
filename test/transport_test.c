@@ -156,11 +156,11 @@ static void run_against_the_server(void) {
     char cut_body[CUT_BODY_LENGTH];
     memset(cut_body, 'c', sizeof cut_body);
     const http_route routes[] = {
-        {"/file", 200, NULL, body, BODY_LENGTH, HTTP_ROUTE_BODY_LENGTH, ETAG, LAST_MODIFIED, 0, 0, NULL},
-        {"/cut", 200, NULL, cut_body, CUT_BODY_LENGTH, 1000, NULL, NULL, 0, 0, NULL},
-        {"/stall", 200, NULL, body, BODY_LENGTH, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 1500, 0, NULL},
+        {"/file", 200, NULL, body, BODY_LENGTH, HTTP_ROUTE_BODY_LENGTH, ETAG, LAST_MODIFIED, 0, 0, NULL, NULL},
+        {"/cut", 200, NULL, cut_body, CUT_BODY_LENGTH, 1000, NULL, NULL, 0, 0, NULL, NULL},
+        {"/stall", 200, NULL, body, BODY_LENGTH, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 1500, 0, NULL, NULL},
         {"/limits", 429, "Retry-After: 17\r\nX-RateLimit-Remaining: 0\r\n", "", 0, HTTP_ROUTE_BODY_LENGTH, NULL,
-         NULL, 0, 0, NULL},
+         NULL, 0, 0, NULL, NULL},
     };
     http_fixture *server = http_fixture_start(routes, sizeof routes / sizeof routes[0]);
     CHECK(server != NULL);
@@ -186,8 +186,8 @@ static void send_a_redirect_and_log(const char *location_host, int expects_autho
     char extra[200];
     char url[128];
     http_route routes[2] = {
-        {"/start", 302, extra, "", 0, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL},
-        {"/target", 200, NULL, body, BODY_LENGTH, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL},
+        {"/start", 302, extra, "", 0, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL},
+        {"/target", 200, NULL, body, BODY_LENGTH, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL},
     };
     http_fixture *server = http_fixture_start(routes, 2);
     CHECK(server != NULL);
@@ -226,11 +226,11 @@ static void authorization_follows_a_redirect_to_the_same_host(void) {
 
 /** A redirect to the same host on another port is another origin, so it gets no Authorization either. */
 static void authorization_is_not_sent_after_a_redirect_to_another_port(void) {
-    const http_route targets[] = {{"/target", 200, NULL, body, BODY_LENGTH, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL}};
+    const http_route targets[] = {{"/target", 200, NULL, body, BODY_LENGTH, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL}};
     http_fixture *other = http_fixture_start(targets, 1);
     char extra[200];
     char url[128];
-    http_route routes[1] = {{"/start", 302, extra, "", 0, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL}};
+    http_route routes[1] = {{"/start", 302, extra, "", 0, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL}};
     http_fixture *server = http_fixture_start(routes, 1);
     CHECK(server != NULL && other != NULL);
     if (server == NULL || other == NULL) {
@@ -266,8 +266,8 @@ static void fetch_ends_by_its_deadline(unsigned short port, const char *path) {
 }
 
 static void a_fetch_never_outlives_its_deadline(void) {
-    const http_route silent[] = {{"/silent", 200, NULL, body, 64, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 2500, 0, NULL}};
-    const http_route dripping[] = {{"/drip", 200, NULL, body, 64, HTTP_ROUTE_DRIP, NULL, NULL, 100, 0, NULL}};
+    const http_route silent[] = {{"/silent", 200, NULL, body, 64, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 2500, 0, NULL, NULL}};
+    const http_route dripping[] = {{"/drip", 200, NULL, body, 64, HTTP_ROUTE_DRIP, NULL, NULL, 100, 0, NULL, NULL}};
     http_fixture *server = http_fixture_start(silent, 1);
     CHECK(server != NULL);
     if (server != NULL) {
@@ -302,7 +302,7 @@ static download_answer send_request(const download_request *request) {
 
 static void post_sends_its_body_and_type(void) {
     char url[128];
-    const http_route routes[] = {{"/write", 201, NULL, "{}", 2, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL}};
+    const http_route routes[] = {{"/write", 201, NULL, "{}", 2, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL}};
     http_fixture *server = http_fixture_start(routes, 1);
     CHECK(server != NULL);
     if (server == NULL) {
@@ -334,8 +334,8 @@ static void a_write_is_never_redirected(const char *location_host) {
     char extra[200];
     char url[128];
     http_route routes[2] = {
-        {"/start", 307, extra, "", 0, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL},
-        {"/target", 200, NULL, "{}", 2, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL},
+        {"/start", 307, extra, "", 0, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL},
+        {"/target", 200, NULL, "{}", 2, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL},
     };
     http_fixture *server = http_fixture_start(routes, 2);
     CHECK(server != NULL);
@@ -369,7 +369,7 @@ static void expect_refused_unsent(const download_request *request) {
 
 static void an_unusable_method_body_or_header_is_refused_before_anything_is_sent(void) {
     char url[128];
-    const http_route routes[] = {{"/write", 201, NULL, "{}", 2, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL}};
+    const http_route routes[] = {{"/write", 201, NULL, "{}", 2, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL}};
     http_fixture *server = http_fixture_start(routes, 1);
     CHECK(server != NULL);
     if (server == NULL) {
@@ -402,9 +402,97 @@ static void an_unusable_method_body_or_header_is_refused_before_anything_is_sent
     free(log);
 }
 
+/** Runs request against a fresh /file route and answers whether the server saw nothing at all. */
+static int refused_unsent(download_request *request, const char *path_after_port) {
+    const http_route routes[] = {{"/file", 200, NULL, "ok", 2, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL}};
+    http_fixture *server = http_fixture_start(routes, 1);
+    CHECK(server != NULL);
+    if (server == NULL) {
+        return 0;
+    }
+    char url[256];
+    snprintf(url, sizeof url, "http://127.0.0.1:%u%s", (unsigned)http_fixture_port(server), path_after_port);
+    request->url = url;
+    download_answer answer = send_request(request);
+    char *log = http_fixture_stop(server);
+    unsigned connections = http_fixture_connections(server);
+    http_fixture_free(server);
+    int refused = answer.outcome == DOWNLOAD_REFUSED && connections == 0;
+    if (!refused) {
+        fprintf(stderr, "%s was answered %d with %u connections: %s\n", url, (int)answer.outcome, connections,
+                answer.detail);
+    }
+    download_answer_release(&answer);
+    free(log);
+    return refused;
+}
+
+/**
+ * header_lines go to every host a redirect leads to, so a credential in them would leak there; Authorization,
+ * Proxy-Authorization and Cookie are refused in them, whatever their case.
+ */
+static void a_credential_in_header_lines_is_refused_unsent(void) {
+    static const char *const authorization[] = {"Accept: */*", "authorization: Bearer line-s3cr3t", NULL};
+    static const char *const proxy_authorization[] = {"Proxy-Authorization: Basic eDp5", NULL};
+    static const char *const cookie[] = {"COOKIE: session=s3cr3t", NULL};
+    static const char *const no_colon[] = {"Accept text/plain", NULL};
+    const char *const *cases[] = {authorization, proxy_authorization, cookie, no_colon};
+    for (size_t index = 0; index < sizeof cases / sizeof cases[0]; index++) {
+        download_request request = limited_request_for(NULL, 5000, 16);
+        request.header_lines = cases[index];
+        CHECK(refused_unsent(&request, "/file"));
+    }
+}
+
+static void a_deadline_past_the_largest_int_is_refused_unsent(void) {
+    unsigned past = 0x80000000u;
+    download_request deadline = limited_request_for(NULL, past, 16);
+    CHECK(refused_unsent(&deadline, "/file"));
+    download_request idle = limited_request_for(NULL, 5000, 16);
+    idle.idle_milliseconds = past;
+    CHECK(refused_unsent(&idle, "/file"));
+    download_request connect = limited_request_for(NULL, 5000, 16);
+    connect.connect_milliseconds = past;
+    CHECK(refused_unsent(&connect, "/file"));
+}
+
+static void a_url_holding_a_blank_or_a_control_character_is_refused_unsent(void) {
+    const char *tails[] = {"/file HTTP/1.1\r\nX-Injected: yes\r\nX-Pad: x", "/file\r\nX-Injected: yes",
+                           "/file\nX-Injected: yes", "/file X-Injected", "/fi\tle", "/file\x7f"};
+    for (size_t index = 0; index < sizeof tails / sizeof tails[0]; index++) {
+        download_request request = limited_request_for(NULL, 5000, 16);
+        CHECK(refused_unsent(&request, tails[index]));
+    }
+}
+
+/** A HEAD answer has a head and no body, whatever length it declares: RECEIVED, never CUT_OFF. */
+static void a_head_request_is_answered_without_a_body(void) {
+    const http_route routes[] = {{"/file", 200, NULL, "hello", 5, HTTP_ROUTE_BODY_LENGTH, ETAG, NULL, 0, 0, NULL, NULL}};
+    http_fixture *server = http_fixture_start(routes, 1);
+    CHECK(server != NULL);
+    if (server == NULL) {
+        return;
+    }
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", http_fixture_port(server), "/file");
+    download_request request = limited_request_for(url, 3000, 16);
+    request.method = "HEAD";
+    download_answer answer = send_request(&request);
+    if (answer.outcome != DOWNLOAD_RECEIVED) {
+        fprintf(stderr, "HEAD answered %d cut %d: %s\n", (int)answer.outcome, (int)answer.cut, answer.detail);
+    }
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.status == 200 && answer.bytes == 0);
+    check_text(answer.etag, ETAG, "etag of a HEAD answer");
+    download_answer_release(&answer);
+    char *log = http_fixture_stop(server);
+    http_fixture_free(server);
+    CHECK(log != NULL && strstr(log, "HEAD /file HTTP/1.1\r\n") != NULL);
+    free(log);
+}
+
 static void header_lines_are_sent(void) {
     char url[128];
-    const http_route routes[] = {{"/file", 200, NULL, "ok", 2, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL}};
+    const http_route routes[] = {{"/file", 200, NULL, "ok", 2, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL}};
     http_fixture *server = http_fixture_start(routes, 1);
     CHECK(server != NULL);
     if (server == NULL) {
@@ -436,7 +524,7 @@ static download_answer fetch_closed_at(unsigned short port, int point) {
 
 static void a_handle_the_deadline_closed_is_never_read_and_a_settled_answer_stands(void) {
     const http_route routes[] = {
-        {"/file", 200, NULL, body, BODY_LENGTH, HTTP_ROUTE_BODY_LENGTH, ETAG, LAST_MODIFIED, 0, 0, NULL}};
+        {"/file", 200, NULL, body, BODY_LENGTH, HTTP_ROUTE_BODY_LENGTH, ETAG, LAST_MODIFIED, 0, 0, NULL, NULL}};
     http_fixture *server = http_fixture_start(routes, 1);
     CHECK(server != NULL);
     if (server == NULL) {
@@ -550,6 +638,10 @@ int main(void) {
     a_write_is_never_redirected_to_the_same_host_or_another();
     an_unusable_method_body_or_header_is_refused_before_anything_is_sent();
     header_lines_are_sent();
+    a_credential_in_header_lines_is_refused_unsent();
+    a_deadline_past_the_largest_int_is_refused_unsent();
+    a_url_holding_a_blank_or_a_control_character_is_refused_unsent();
+    a_head_request_is_answered_without_a_body();
 #if defined(_WIN32)
     a_handle_the_deadline_closed_is_never_read_and_a_settled_answer_stands();
 #else

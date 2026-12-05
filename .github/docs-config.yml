@@ -1,0 +1,3 @@
+kind: generic
+title: download
+description: One audited HTTPS download library in C, with pinned hashes, limits, streams, proxies and a verified store.

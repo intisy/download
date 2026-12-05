@@ -1,0 +1,8 @@
+{
+  "format": 2,
+  "name": "download",
+  "description": "One audited HTTPS download library in C: pinned hashes, limits, streams, proxies and a verified store.",
+  "topics": [
+    "libs"
+  ]
+}

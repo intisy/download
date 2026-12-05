@@ -1,0 +1,318 @@
+#if !defined(_WIN32)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "check.h"
+#include "download/cancel.h"
+#include "download/fetch.h"
+#include "hooks.h"
+#include "http_fixture.h"
+#include "request_support.h"
+#include "thread_support.h"
+
+#define PART_PAUSE_MILLISECONDS 700u
+#define LONG_STALL_MILLISECONDS 6000u
+#define MARGIN_MILLISECONDS 1500u
+#define RECEIVED_LIMIT 4096
+#define CALL_LIMIT 64
+
+static const char *const parts[] = {"data: one\n\n", "data: two\n\n", "data: three\n\n", NULL};
+static const char *const stalled_parts[] = {"data: first\n\n", "data: never\n\n", NULL};
+
+/** What a stream heard: the head, each chunk's arrival time and the text, and the settled answer. */
+typedef struct heard {
+    int heads;
+    long status;
+    char content_type[64];
+    unsigned calls;
+    unsigned long long arrivals[CALL_LIMIT];
+    char text[RECEIVED_LIMIT];
+    size_t length;
+    int ends;
+    download_outcome end_outcome;
+    int stop_after_first;
+    int bytes_before_head;
+    download_cancel *nested_token;
+    const char *nested_url;
+    download_outcome nested_outcome;
+} heard;
+
+static download_verdict hear_head(void *context, long status, const char *const *values, size_t count) {
+    heard *listener = context;
+    listener->heads++;
+    listener->status = status;
+    if (count > 0 && values[0] != NULL) {
+        snprintf(listener->content_type, sizeof listener->content_type, "%s", values[0]);
+    }
+    return DOWNLOAD_CONTINUE;
+}
+
+static void fetch_nested(heard *listener) {
+    download_request request = request_for(listener->nested_url, 5000);
+    request.cancel = listener->nested_token;
+    download_answer answer = empty_answer();
+    download_stream stream = {sizeof stream, NULL, NULL, NULL, NULL};
+    download_fetch_streamed(&request, &stream, &answer);
+    listener->nested_outcome = answer.outcome;
+    download_answer_release(&answer);
+}
+
+static download_verdict hear_bytes(void *context, const uint8_t *bytes, size_t length) {
+    heard *listener = context;
+    listener->bytes_before_head = listener->bytes_before_head || listener->heads == 0;
+    if (listener->calls < CALL_LIMIT) {
+        listener->arrivals[listener->calls] = http_now_milliseconds();
+    }
+    listener->calls++;
+    size_t room = sizeof listener->text - 1 - listener->length;
+    size_t taken = length < room ? length : room;
+    memcpy(listener->text + listener->length, bytes, taken);
+    listener->length += taken;
+    listener->text[listener->length] = 0;
+    if (listener->nested_url != NULL && listener->calls == 1) {
+        fetch_nested(listener);
+    }
+    return listener->stop_after_first ? DOWNLOAD_STOP : DOWNLOAD_CONTINUE;
+}
+
+static void hear_end(void *context, const download_answer *answer) {
+    heard *listener = context;
+    listener->ends++;
+    listener->end_outcome = answer->outcome;
+}
+
+static download_answer stream_into(heard *listener, const download_request *request) {
+    download_stream stream = {sizeof stream, listener, hear_head, hear_bytes, hear_end};
+    download_answer answer = empty_answer();
+    download_fetch_streamed(request, &stream, &answer);
+    return answer;
+}
+
+static void path_url(char *url, size_t capacity, unsigned short port, const char *path) {
+    url_of(url, capacity, "127.0.0.1", port, path);
+}
+
+/**
+ * The parts are sent with a pause between them, so a stream that buffered the whole answer would hear its first byte
+ * only after the last pause; this one must hear each part as it lands.
+ */
+static void chunks_reach_the_sink_as_they_arrive(unsigned short port) {
+    char url[128];
+    path_url(url, sizeof url, port, "/events");
+    static const char *const names[] = {"Content-Type", NULL};
+    download_request request = request_for(url, 0);
+    request.idle_milliseconds = 5000;
+    request.response_header_names = names;
+    heard listener;
+    memset(&listener, 0, sizeof listener);
+    unsigned long long started = http_now_milliseconds();
+    download_answer answer = stream_into(&listener, &request);
+    unsigned long long ended = http_now_milliseconds();
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.status == 200);
+    CHECK(listener.heads == 1 && listener.status == 200 && !listener.bytes_before_head);
+    check_text(listener.content_type, "text/event-stream", "asked header in the head");
+    check_text(listener.text, "data: one\n\ndata: two\n\ndata: three\n\n", "streamed text");
+    CHECK(listener.calls >= 3);
+    CHECK(listener.ends == 1 && listener.end_outcome == DOWNLOAD_RECEIVED);
+    unsigned long long first_wait = listener.arrivals[0] - started;
+    unsigned long long after_first = ended - listener.arrivals[0];
+    if (after_first < PART_PAUSE_MILLISECONDS) {
+        fprintf(stderr, "the first chunk arrived %llu ms in and only %llu ms before the end\n", first_wait,
+                after_first);
+    }
+    CHECK(after_first >= PART_PAUSE_MILLISECONDS);
+    CHECK(first_wait < PART_PAUSE_MILLISECONDS);
+    download_answer_release(&answer);
+}
+
+static void a_sink_answering_stop_ends_the_transfer(unsigned short port) {
+    char url[128];
+    path_url(url, sizeof url, port, "/stalled");
+    download_request request = request_for(url, 0);
+    request.idle_milliseconds = LONG_STALL_MILLISECONDS * 2;
+    heard listener;
+    memset(&listener, 0, sizeof listener);
+    listener.stop_after_first = 1;
+    unsigned long long started = http_now_milliseconds();
+    download_answer answer = stream_into(&listener, &request);
+    unsigned long long elapsed = http_now_milliseconds() - started;
+    CHECK(answer.outcome == DOWNLOAD_STOPPED_BY_SINK);
+    CHECK(listener.calls == 1 && listener.ends == 1 && listener.end_outcome == DOWNLOAD_STOPPED_BY_SINK);
+    CHECK(elapsed < LONG_STALL_MILLISECONDS);
+    download_answer_release(&answer);
+}
+
+typedef struct delayed_stop {
+    download_cancel *token;
+    unsigned delay;
+} delayed_stop;
+
+static void stop_later(void *argument) {
+    delayed_stop *stop = argument;
+    http_pause(stop->delay);
+    download_cancel_stop(stop->token);
+}
+
+static void a_token_stops_the_transfer_from_another_thread(unsigned short port) {
+    char url[128];
+    path_url(url, sizeof url, port, "/stalled");
+    download_cancel *token = download_cancel_create();
+    CHECK(token != NULL);
+    if (token == NULL) {
+        return;
+    }
+    download_request request = request_for(url, 0);
+    request.idle_milliseconds = LONG_STALL_MILLISECONDS * 2;
+    request.cancel = token;
+    delayed_stop stop = {token, 500};
+    test_thread_start start = {stop_later, &stop};
+    test_thread thread;
+    heard listener;
+    memset(&listener, 0, sizeof listener);
+    unsigned long long started = http_now_milliseconds();
+    CHECK(test_thread_run(&thread, &start));
+    download_answer answer = stream_into(&listener, &request);
+    unsigned long long elapsed = http_now_milliseconds() - started;
+    test_thread_join(thread);
+    if (elapsed >= stop.delay + MARGIN_MILLISECONDS) {
+        fprintf(stderr, "a stop after %u ms ended the transfer after %llu ms\n", stop.delay, elapsed);
+    }
+    CHECK(answer.outcome == DOWNLOAD_CANCELLED);
+    CHECK(listener.ends == 1 && listener.end_outcome == DOWNLOAD_CANCELLED);
+    CHECK(elapsed < stop.delay + MARGIN_MILLISECONDS);
+    download_answer_release(&answer);
+    answer = stream_into(&listener, &request);
+    CHECK(answer.outcome == DOWNLOAD_CANCELLED);
+    download_answer_release(&answer);
+    download_cancel_release(token);
+}
+
+static void a_token_in_use_is_refused_to_a_second_transfer(unsigned short port) {
+    char url[128];
+    char second_url[128];
+    path_url(url, sizeof url, port, "/events");
+    path_url(second_url, sizeof second_url, port, "/events");
+    download_cancel *token = download_cancel_create();
+    CHECK(token != NULL);
+    if (token == NULL) {
+        return;
+    }
+    download_request request = request_for(url, 10000);
+    request.cancel = token;
+    heard listener;
+    memset(&listener, 0, sizeof listener);
+    listener.nested_token = token;
+    listener.nested_url = second_url;
+    download_answer answer = stream_into(&listener, &request);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED);
+    CHECK(listener.nested_outcome == DOWNLOAD_REFUSED);
+    download_answer_release(&answer);
+    download_cancel_release(token);
+}
+
+static void an_idle_stream_is_cut(unsigned short port) {
+    char url[128];
+    path_url(url, sizeof url, port, "/stalled");
+    download_request request = request_for(url, 0);
+    request.idle_milliseconds = 600;
+    heard listener;
+    memset(&listener, 0, sizeof listener);
+    unsigned long long started = http_now_milliseconds();
+    download_answer answer = stream_into(&listener, &request);
+    unsigned long long elapsed = http_now_milliseconds() - started;
+    if (answer.outcome != DOWNLOAD_CUT_OFF || answer.cut != DOWNLOAD_CUT_IDLE) {
+        fprintf(stderr, "idle stream answered outcome %d cut %d: %s\n", (int)answer.outcome, (int)answer.cut,
+                answer.detail);
+    }
+    CHECK(answer.outcome == DOWNLOAD_CUT_OFF && answer.cut == DOWNLOAD_CUT_IDLE);
+    CHECK(strstr(answer.detail, "sent nothing for 600 ms") != NULL);
+    CHECK(listener.calls == 1);
+    if (elapsed < 500 || elapsed >= 600 + MARGIN_MILLISECONDS) {
+        fprintf(stderr, "an idle deadline of 600 ms ended the stream after %llu ms\n", elapsed);
+    }
+    CHECK(elapsed >= 500 && elapsed < 600 + MARGIN_MILLISECONDS);
+    download_answer_release(&answer);
+}
+
+static void a_status_body_is_streamed_too(unsigned short port) {
+    char url[128];
+    path_url(url, sizeof url, port, "/busy");
+    download_request request = request_for(url, 5000);
+    heard listener;
+    memset(&listener, 0, sizeof listener);
+    download_answer answer = stream_into(&listener, &request);
+    CHECK(answer.outcome == DOWNLOAD_STATUS && answer.status == 503);
+    CHECK(listener.heads == 1 && listener.status == 503);
+    check_text(listener.text, "{\"error\":\"busy\"}", "status body");
+    download_answer_release(&answer);
+}
+
+static void a_declared_length_past_the_limit_is_refused_before_reading(unsigned short port) {
+    char url[128];
+    path_url(url, sizeof url, port, "/large");
+    download_request request = limited_request_for(url, 5000, 1000);
+    heard listener;
+    memset(&listener, 0, sizeof listener);
+    download_answer answer = stream_into(&listener, &request);
+    CHECK(answer.outcome == DOWNLOAD_TOO_LARGE);
+    CHECK(answer.declared_known && answer.declared == 100000);
+    CHECK(answer.bytes == 0 && listener.calls == 0 && listener.heads == 0);
+    download_answer_release(&answer);
+}
+
+static void an_undeclared_body_past_the_limit_is_stopped_at_it(unsigned short port) {
+    char url[128];
+    path_url(url, sizeof url, port, "/undeclared");
+    download_request request = limited_request_for(url, 5000, 1000);
+    heard listener;
+    memset(&listener, 0, sizeof listener);
+    download_answer answer = stream_into(&listener, &request);
+    CHECK(answer.outcome == DOWNLOAD_TOO_LARGE && !answer.declared_known);
+    CHECK(answer.bytes <= 1000 && listener.length <= 1000);
+    download_answer_release(&answer);
+}
+
+static char large[100000];
+
+static const http_route routes[] = {
+    {"/events", 200, "Content-Type: text/event-stream\r\n", NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL,
+     PART_PAUSE_MILLISECONDS, 0, parts},
+    {"/stalled", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, LONG_STALL_MILLISECONDS, 0, stalled_parts},
+    {"/busy", 503, NULL, "{\"error\":\"busy\"}", 16, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL},
+    {"/large", 200, NULL, large, sizeof large, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL},
+    {"/undeclared", 200, NULL, large, sizeof large, HTTP_ROUTE_UNTIL_CLOSE, NULL, NULL, 0, 0, NULL},
+};
+
+/**
+ * Runs one test against a server of its own, so no test waits behind a stall an earlier one left the one-connection
+ * server serving.
+ */
+static void run_alone(void (*test)(unsigned short port)) {
+    http_fixture *server = http_fixture_start(routes, sizeof routes / sizeof routes[0]);
+    CHECK(server != NULL);
+    if (server == NULL) {
+        return;
+    }
+    test(http_fixture_port(server));
+    free(http_fixture_stop(server));
+    http_fixture_free(server);
+}
+
+int main(void) {
+    memset(large, 'x', sizeof large);
+    download_allow_plain_http(1);
+    run_alone(chunks_reach_the_sink_as_they_arrive);
+    run_alone(a_sink_answering_stop_ends_the_transfer);
+    run_alone(a_token_stops_the_transfer_from_another_thread);
+    run_alone(a_token_in_use_is_refused_to_a_second_transfer);
+    run_alone(an_idle_stream_is_cut);
+    run_alone(a_status_body_is_streamed_too);
+    run_alone(a_declared_length_past_the_limit_is_refused_before_reading);
+    run_alone(an_undeclared_body_past_the_limit_is_stopped_at_it);
+    return check_summary("stream_test");
+}

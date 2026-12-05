@@ -1,7 +1,15 @@
+#if !defined(_WIN32)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
 
 #include "check.h"
 #include "download/file.h"
@@ -81,6 +89,31 @@ static void a_200_under_its_pin_is_stored_with_its_hash(void) {
     expect_no_partial("a pinned 200");
     download_answer_release(&answer);
 }
+
+#if !defined(_WIN32)
+/**
+ * The partial file is its owner's alone while it is written, but the file put in place carries the mode any file the
+ * process creates would: 0666 less the umask, here 0644 and, under a stricter umask, 0640.
+ */
+static void a_stored_file_carries_the_mode_the_umask_gives(void) {
+    const mode_t masks[] = {022, 027};
+    for (size_t index = 0; index < sizeof masks / sizeof masks[0]; index++) {
+        mode_t before = umask(masks[index]);
+        download_answer answer = fetch_path("/file", body_sha256, NULL, BODY_LENGTH);
+        umask(before);
+        struct stat status;
+        CHECK(answer.outcome == DOWNLOAD_RECEIVED && stat(destination, &status) == 0);
+        unsigned mode = (unsigned)(status.st_mode & 0777);
+        unsigned expected = (unsigned)(0666 & ~masks[index]);
+        if (mode != expected) {
+            fprintf(stderr, "under umask %03o the stored file has mode %03o, not %03o\n", (unsigned)masks[index], mode,
+                    expected);
+            check_failures++;
+        }
+        download_answer_release(&answer);
+    }
+}
+#endif
 
 static void an_unpinned_200_is_stored_reporting_its_hash(void) {
     download_answer answer = fetch_path("/file", NULL, NULL, BODY_LENGTH);
@@ -203,6 +236,9 @@ int main(void) {
     port = http_fixture_port(server);
     a_200_under_its_pin_is_stored_with_its_hash();
     an_unpinned_200_is_stored_reporting_its_hash();
+#if !defined(_WIN32)
+    a_stored_file_carries_the_mode_the_umask_gives();
+#endif
     a_mismatched_hash_is_refused_and_leaves_the_destination_as_it_stood();
     a_body_cut_off_leaves_nothing();
     a_body_past_the_limit_leaves_nothing();

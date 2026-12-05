@@ -1,0 +1,157 @@
+#ifndef DOWNLOAD_FETCH_H
+#define DOWNLOAD_FETCH_H
+
+/**
+ * @file
+ * One request over the operating system's HTTPS stack (WinHTTP, or libcurl loaded at run time), its answer taken
+ * whole into memory or streamed to the caller. download_request is read only up to its `size`; the caller sets
+ * download_answer's `size` and the library fills the members that size covers. Every call is safe from any thread.
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "download/cancel.h"
+#include "download/sha256.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define DOWNLOAD_DETAIL_SIZE 1024
+#define DOWNLOAD_NETWORK_FIX "check the network, then try again"
+#define DOWNLOAD_PUBLISHED_FIX "check that the server still publishes this url"
+
+/**
+ * One request. `url` is https only. `method` NULL is GET, otherwise 1 to 16 capital letters; a GET carries no body.
+ * `body` with `body_length` and `content_type` are what a write sends. `header_lines`, NULL-terminated whole
+ * `Name: value` lines, are sent on every hop. `authorization` is the whole value of an Authorization header. `etag`
+ * and `last_modified` are validators a previous answer carried. `deadline_milliseconds` bounds the whole transfer,
+ * `idle_milliseconds` the wait for any next byte, and `connect_milliseconds` the connection (0 is 15 seconds, never
+ * past the deadline); 0 sets none for the first two, and at least one of them must be set. `limited` with
+ * `byte_limit` bounds the body. `response_header_names`, NULL-terminated, are the headers the answer carries by name.
+ * `proxy`, an `http://host:port`, carries the request through a CONNECT tunnel, with `proxy_user` and
+ * `proxy_password` sent as Basic credentials when given. `cancel`, when not NULL, stops the transfer from another
+ * thread.
+ *
+ * @implNote A request whose method is not GET is never redirected: a 3xx answers STATUS, so a body is never sent to an
+ * address the caller did not name. Authorization reaches only the host and port the url names, never a host a
+ * redirect leads to. A header value holding a line break is refused before anything is sent. TLS is always verified
+ * against the system's trust store. A request naming a proxy never goes around it: a proxy that refuses the tunnel is
+ * REFUSED, and nothing is sent directly or as plain proxying.
+ */
+typedef struct download_request {
+    uint32_t size;
+    const char *url;
+    const char *method;
+    const uint8_t *body;
+    size_t body_length;
+    const char *content_type;
+    const char *const *header_lines;
+    const char *authorization;
+    const char *etag;
+    const char *last_modified;
+    unsigned deadline_milliseconds;
+    unsigned idle_milliseconds;
+    unsigned connect_milliseconds;
+    int limited;
+    uint64_t byte_limit;
+    const char *const *response_header_names;
+    const char *proxy;
+    const char *proxy_user;
+    const char *proxy_password;
+    download_cancel *cancel;
+} download_request;
+
+typedef enum download_outcome {
+    DOWNLOAD_RECEIVED,
+    DOWNLOAD_NOT_MODIFIED,
+    DOWNLOAD_STATUS,
+    DOWNLOAD_CUT_OFF,
+    DOWNLOAD_TOO_LARGE,
+    DOWNLOAD_STOPPED_BY_SINK,
+    DOWNLOAD_CANCELLED,
+    DOWNLOAD_HASH_MISMATCH,
+    DOWNLOAD_UNWRITABLE,
+    DOWNLOAD_REFUSED,
+    DOWNLOAD_OUT_OF_MEMORY
+} download_outcome;
+
+/** Why a CUT_OFF answer ended: short of its declared length, past the deadline, idle too long, or never connected. */
+typedef enum download_cut {
+    DOWNLOAD_CUT_NONE,
+    DOWNLOAD_CUT_SHORT,
+    DOWNLOAD_CUT_DEADLINE,
+    DOWNLOAD_CUT_IDLE,
+    DOWNLOAD_CUT_CONNECT
+} download_cut;
+
+/**
+ * What a transfer found. STATUS carries the final status; CUT_OFF its `cut`, and `declared` for a body cut short;
+ * TOO_LARGE a body past the byte limit, refused before reading when `declared_known`; REFUSED and the other failures a
+ * `detail` and a `fix`. `bytes` and `sha256` are the body taken. `etag` and `last_modified` are the validators the
+ * final answer sent; `header_values` holds one value per name the request asked for, in its order, NULL for one not
+ * sent. `body` is the body a whole fetch took into memory. `host_unresolved` marks a REFUSED answer whose host name did
+ * not resolve; `already_stored` a store answer served without a transfer. Everything allocated is released with
+ * download_answer_release.
+ */
+typedef struct download_answer {
+    uint32_t size;
+    download_outcome outcome;
+    download_cut cut;
+    long status;
+    int declared_known;
+    uint64_t declared;
+    uint64_t bytes;
+    char sha256[DOWNLOAD_SHA256_HEX_SIZE];
+    char *etag;
+    char *last_modified;
+    char **header_values;
+    size_t header_count;
+    uint8_t *body;
+    char detail[DOWNLOAD_DETAIL_SIZE];
+    const char *fix;
+    int host_unresolved;
+    int already_stored;
+} download_answer;
+
+/** Releases what the answer holds and leaves its members empty; its `size` is kept. */
+void download_answer_release(download_answer *answer);
+
+/**
+ * Takes a 2xx body whole into `answer->body`, bounded by the request's byte limit, which a whole fetch must set. Any
+ * other status answers STATUS with no body.
+ */
+void download_fetch_into_memory(const download_request *request, download_answer *answer);
+
+typedef enum download_verdict {
+    DOWNLOAD_CONTINUE,
+    DOWNLOAD_STOP
+} download_verdict;
+
+/**
+ * Where a streamed answer goes. `head` hears the final status and the asked headers' values once, before any byte;
+ * `bytes` each chunk in order as it arrives, of any final status; `end` the settled answer, once, whatever ended the
+ * transfer, before download_fetch_streamed returns. A callback answering STOP ends the transfer as STOPPED_BY_SINK.
+ * `size` is the caller's; members appended later are read only when it covers them.
+ */
+typedef struct download_stream {
+    uint32_t size;
+    void *context;
+    download_verdict (*head)(void *context, long status, const char *const *header_values, size_t header_count);
+    download_verdict (*bytes)(void *context, const uint8_t *bytes, size_t length);
+    void (*end)(void *context, const download_answer *answer);
+} download_stream;
+
+/** Streams the answer to `stream` as it arrives, holding no more of it than one chunk. */
+void download_fetch_streamed(const download_request *request, const download_stream *stream,
+                             download_answer *answer);
+
+/** Whether the test hook has allowed plain http; always 0 in the shipped library. */
+int download_plain_http_is_allowed(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

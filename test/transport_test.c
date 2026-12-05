@@ -1,0 +1,564 @@
+#if !defined(_WIN32)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "check.h"
+#include "download/fetch.h"
+#include "hooks.h"
+#include "http_fixture.h"
+#include "request_support.h"
+
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
+#define BODY_LENGTH 4096
+#define CUT_BODY_LENGTH 500
+#define ETAG "\"one\""
+#define LAST_MODIFIED "Wed, 21 Oct 2015 07:28:00 GMT"
+#define SECRET "token s3cr3t-value"
+#define DEADLINE_MARGIN_MILLISECONDS 1500u
+#define WRITE_BODY "{\"name\":\"renamed\"}"
+
+static char body[BODY_LENGTH];
+
+static void prepare_body(void) {
+    for (size_t index = 0; index < BODY_LENGTH; index++) {
+        body[index] = (char)('a' + index % 26);
+    }
+}
+
+static download_answer fetch(const char *url, const char *authorization, unsigned deadline, uint64_t limit) {
+    download_request request = limited_request_for(url, deadline, limit);
+    request.authorization = authorization;
+    download_answer answer = empty_answer();
+    download_fetch_into_memory(&request, &answer);
+    return answer;
+}
+
+static void a_200_is_received_with_its_validators_and_hash(unsigned short port) {
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", port, "/file");
+    download_answer answer = fetch(url, NULL, 5000, BODY_LENGTH);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.status == 200);
+    CHECK(answer.bytes == BODY_LENGTH && answer.body != NULL && memcmp(answer.body, body, BODY_LENGTH) == 0);
+    download_sha256 expected;
+    char expected_hex[DOWNLOAD_SHA256_HEX_SIZE];
+    download_sha256_start(&expected);
+    download_sha256_add(&expected, (const uint8_t *)body, BODY_LENGTH);
+    download_sha256_hex(&expected, expected_hex);
+    check_text(answer.sha256, expected_hex, "hash of the body");
+    check_text(answer.etag, ETAG, "etag");
+    check_text(answer.last_modified, LAST_MODIFIED, "last modified");
+    download_answer_release(&answer);
+}
+
+static void a_matching_validator_answers_not_modified(unsigned short port) {
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", port, "/file");
+    download_request request = limited_request_for(url, 5000, BODY_LENGTH);
+    request.etag = ETAG;
+    download_answer answer = empty_answer();
+    download_fetch_into_memory(&request, &answer);
+    CHECK(answer.outcome == DOWNLOAD_NOT_MODIFIED && answer.status == 304 && answer.body == NULL);
+    download_answer_release(&answer);
+}
+
+static void another_status_is_answered_as_status(unsigned short port) {
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", port, "/missing");
+    download_answer answer = fetch(url, NULL, 5000, BODY_LENGTH);
+    CHECK(answer.outcome == DOWNLOAD_STATUS && answer.status == 404 && answer.body == NULL);
+    download_answer_release(&answer);
+}
+
+static void a_body_cut_off_answers_its_declared_length(unsigned short port) {
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", port, "/cut");
+    download_answer answer = fetch(url, NULL, 5000, BODY_LENGTH);
+    CHECK(answer.outcome == DOWNLOAD_CUT_OFF && answer.cut == DOWNLOAD_CUT_SHORT);
+    CHECK(answer.declared_known && answer.declared == 1000 && answer.body == NULL);
+    download_answer_release(&answer);
+}
+
+static void a_deadline_answers_cut_off_not_refused(unsigned short port) {
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", port, "/stall");
+    download_answer answer = fetch(url, NULL, 300, BODY_LENGTH);
+    CHECK(answer.outcome == DOWNLOAD_CUT_OFF && answer.cut == DOWNLOAD_CUT_DEADLINE);
+    CHECK(answer.bytes == 0);
+    CHECK(strstr(answer.detail, "did not finish within 300 ms") != NULL);
+    CHECK(answer.fix != NULL);
+    download_answer_release(&answer);
+}
+
+static void a_body_over_the_limit_is_too_large(unsigned short port) {
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", port, "/file");
+    download_answer answer = fetch(url, NULL, 5000, 100);
+    CHECK(answer.outcome == DOWNLOAD_TOO_LARGE && answer.body == NULL);
+    download_answer_release(&answer);
+}
+
+static void a_request_smaller_than_its_first_shape_is_refused(unsigned short port) {
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", port, "/file");
+    download_request request = limited_request_for(url, 5000, BODY_LENGTH);
+    request.size = sizeof(uint32_t);
+    download_answer answer = empty_answer();
+    download_fetch_into_memory(&request, &answer);
+    CHECK(answer.outcome == DOWNLOAD_REFUSED && answer.bytes == 0);
+}
+
+static void a_whole_fetch_without_a_limit_is_refused(unsigned short port) {
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", port, "/file");
+    download_request request = request_for(url, 5000);
+    download_answer answer = empty_answer();
+    download_fetch_into_memory(&request, &answer);
+    CHECK(answer.outcome == DOWNLOAD_REFUSED && strstr(answer.detail, "byte limit") != NULL);
+    download_answer_release(&answer);
+}
+
+static void a_request_with_no_deadline_is_refused(unsigned short port) {
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", port, "/file");
+    download_answer answer = fetch(url, NULL, 0, BODY_LENGTH);
+    CHECK(answer.outcome == DOWNLOAD_REFUSED && strstr(answer.detail, "no deadline") != NULL);
+    download_answer_release(&answer);
+}
+
+static void asked_headers_are_answered_by_name_in_order(unsigned short port) {
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", port, "/limits");
+    static const char *const names[] = {"retry-after", "X-Absent", "X-RateLimit-Remaining", NULL};
+    download_request request = limited_request_for(url, 5000, BODY_LENGTH);
+    request.response_header_names = names;
+    download_answer answer = empty_answer();
+    download_fetch_into_memory(&request, &answer);
+    CHECK(answer.outcome == DOWNLOAD_STATUS && answer.status == 429);
+    CHECK(answer.header_count == 3 && answer.header_values != NULL);
+    if (answer.header_values != NULL) {
+        check_text(answer.header_values[0], "17", "Retry-After");
+        CHECK(answer.header_values[1] == NULL);
+        check_text(answer.header_values[2], "0", "X-RateLimit-Remaining");
+    }
+    download_answer_release(&answer);
+}
+
+static void run_against_the_server(void) {
+    char cut_body[CUT_BODY_LENGTH];
+    memset(cut_body, 'c', sizeof cut_body);
+    const http_route routes[] = {
+        {"/file", 200, NULL, body, BODY_LENGTH, HTTP_ROUTE_BODY_LENGTH, ETAG, LAST_MODIFIED, 0, 0, NULL},
+        {"/cut", 200, NULL, cut_body, CUT_BODY_LENGTH, 1000, NULL, NULL, 0, 0, NULL},
+        {"/stall", 200, NULL, body, BODY_LENGTH, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 1500, 0, NULL},
+        {"/limits", 429, "Retry-After: 17\r\nX-RateLimit-Remaining: 0\r\n", "", 0, HTTP_ROUTE_BODY_LENGTH, NULL,
+         NULL, 0, 0, NULL},
+    };
+    http_fixture *server = http_fixture_start(routes, sizeof routes / sizeof routes[0]);
+    CHECK(server != NULL);
+    if (server == NULL) {
+        return;
+    }
+    unsigned short port = http_fixture_port(server);
+    a_200_is_received_with_its_validators_and_hash(port);
+    a_matching_validator_answers_not_modified(port);
+    another_status_is_answered_as_status(port);
+    a_body_cut_off_answers_its_declared_length(port);
+    a_body_over_the_limit_is_too_large(port);
+    a_request_smaller_than_its_first_shape_is_refused(port);
+    a_whole_fetch_without_a_limit_is_refused(port);
+    a_request_with_no_deadline_is_refused(port);
+    asked_headers_are_answered_by_name_in_order(port);
+    a_deadline_answers_cut_off_not_refused(port);
+    free(http_fixture_stop(server));
+    http_fixture_free(server);
+}
+
+static void send_a_redirect_and_log(const char *location_host, int expects_authorization_after) {
+    char extra[200];
+    char url[128];
+    http_route routes[2] = {
+        {"/start", 302, extra, "", 0, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL},
+        {"/target", 200, NULL, body, BODY_LENGTH, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL},
+    };
+    http_fixture *server = http_fixture_start(routes, 2);
+    CHECK(server != NULL);
+    if (server == NULL) {
+        return;
+    }
+    unsigned short port = http_fixture_port(server);
+    snprintf(extra, sizeof extra, "Location: http://%s:%u/target\r\n", location_host, (unsigned)port);
+    url_of(url, sizeof url, "127.0.0.1", port, "/start");
+    download_answer answer = fetch(url, SECRET, 5000, BODY_LENGTH);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.bytes == BODY_LENGTH);
+    download_answer_release(&answer);
+    char *log = http_fixture_stop(server);
+    http_fixture_free(server);
+    CHECK(log != NULL);
+    if (log == NULL) {
+        return;
+    }
+    const char *second = strstr(log, "GET /target ");
+    CHECK(second != NULL);
+    CHECK(occurrences(log, SECRET) == (expects_authorization_after ? 2u : 1u));
+    CHECK(second != NULL && (strstr(second, SECRET) != NULL) == (expects_authorization_after != 0));
+    char host_line[64];
+    snprintf(host_line, sizeof host_line, "Host: %s:", location_host);
+    CHECK(second != NULL && strstr(second, host_line) != NULL);
+    free(log);
+}
+
+static void authorization_is_not_sent_after_a_cross_host_redirect(void) {
+    send_a_redirect_and_log("localhost", 0);
+}
+
+static void authorization_follows_a_redirect_to_the_same_host(void) {
+    send_a_redirect_and_log("127.0.0.1", 1);
+}
+
+/** A redirect to the same host on another port is another origin, so it gets no Authorization either. */
+static void authorization_is_not_sent_after_a_redirect_to_another_port(void) {
+    const http_route targets[] = {{"/target", 200, NULL, body, BODY_LENGTH, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL}};
+    http_fixture *other = http_fixture_start(targets, 1);
+    char extra[200];
+    char url[128];
+    http_route routes[1] = {{"/start", 302, extra, "", 0, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL}};
+    http_fixture *server = http_fixture_start(routes, 1);
+    CHECK(server != NULL && other != NULL);
+    if (server == NULL || other == NULL) {
+        return;
+    }
+    snprintf(extra, sizeof extra, "Location: http://127.0.0.1:%u/target\r\n", (unsigned)http_fixture_port(other));
+    url_of(url, sizeof url, "127.0.0.1", http_fixture_port(server), "/start");
+    download_answer answer = fetch(url, SECRET, 5000, BODY_LENGTH);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED);
+    download_answer_release(&answer);
+    char *first_log = http_fixture_stop(server);
+    char *second_log = http_fixture_stop(other);
+    http_fixture_free(server);
+    http_fixture_free(other);
+    CHECK(first_log != NULL && strstr(first_log, SECRET) != NULL);
+    CHECK(second_log != NULL && strstr(second_log, "GET /target ") != NULL && strstr(second_log, SECRET) == NULL);
+    free(first_log);
+    free(second_log);
+}
+
+static void fetch_ends_by_its_deadline(unsigned short port, const char *path) {
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", port, path);
+    unsigned long long started = http_now_milliseconds();
+    download_answer answer = fetch(url, NULL, 600, BODY_LENGTH);
+    unsigned long long elapsed = http_now_milliseconds() - started;
+    if (elapsed > 600u + DEADLINE_MARGIN_MILLISECONDS) {
+        fprintf(stderr, "%s took %llu ms under a 600 ms deadline\n", path, elapsed);
+    }
+    CHECK(elapsed <= 600u + DEADLINE_MARGIN_MILLISECONDS);
+    CHECK(answer.outcome == DOWNLOAD_CUT_OFF && answer.cut == DOWNLOAD_CUT_DEADLINE);
+    download_answer_release(&answer);
+}
+
+static void a_fetch_never_outlives_its_deadline(void) {
+    const http_route silent[] = {{"/silent", 200, NULL, body, 64, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 2500, 0, NULL}};
+    const http_route dripping[] = {{"/drip", 200, NULL, body, 64, HTTP_ROUTE_DRIP, NULL, NULL, 100, 0, NULL}};
+    http_fixture *server = http_fixture_start(silent, 1);
+    CHECK(server != NULL);
+    if (server != NULL) {
+        fetch_ends_by_its_deadline(http_fixture_port(server), "/silent");
+        free(http_fixture_stop(server));
+        http_fixture_free(server);
+    }
+    server = http_fixture_start(dripping, 1);
+    CHECK(server != NULL);
+    if (server != NULL) {
+        fetch_ends_by_its_deadline(http_fixture_port(server), "/drip");
+        free(http_fixture_stop(server));
+        http_fixture_free(server);
+    }
+}
+
+static download_request write_request(const char *url, const char *method) {
+    download_request request = limited_request_for(url, 5000, BODY_LENGTH);
+    request.authorization = SECRET;
+    request.method = method;
+    request.body = (const uint8_t *)WRITE_BODY;
+    request.body_length = strlen(WRITE_BODY);
+    request.content_type = "application/json";
+    return request;
+}
+
+static download_answer send_request(const download_request *request) {
+    download_answer answer = empty_answer();
+    download_fetch_into_memory(request, &answer);
+    return answer;
+}
+
+static void post_sends_its_body_and_type(void) {
+    char url[128];
+    const http_route routes[] = {{"/write", 201, NULL, "{}", 2, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL}};
+    http_fixture *server = http_fixture_start(routes, 1);
+    CHECK(server != NULL);
+    if (server == NULL) {
+        return;
+    }
+    url_of(url, sizeof url, "127.0.0.1", http_fixture_port(server), "/write");
+    const char *const methods[] = {"POST", "PATCH", "PUT"};
+    for (size_t index = 0; index < 3; index++) {
+        download_request request = write_request(url, methods[index]);
+        download_answer answer = send_request(&request);
+        CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.bytes == 2);
+        download_answer_release(&answer);
+    }
+    char *log = http_fixture_stop(server);
+    http_fixture_free(server);
+    CHECK(log != NULL);
+    if (log == NULL) {
+        return;
+    }
+    CHECK(strstr(log, "POST /write HTTP/1.1\r\n") != NULL);
+    CHECK(strstr(log, "PATCH /write HTTP/1.1\r\n") != NULL);
+    CHECK(strstr(log, "PUT /write HTTP/1.1\r\n") != NULL);
+    CHECK(occurrences(log, "Content-Type: application/json\r\n") == 3);
+    CHECK(occurrences(log, "\r\n\r\n" WRITE_BODY) == 3);
+    free(log);
+}
+
+static void a_write_is_never_redirected(const char *location_host) {
+    char extra[200];
+    char url[128];
+    http_route routes[2] = {
+        {"/start", 307, extra, "", 0, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL},
+        {"/target", 200, NULL, "{}", 2, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL},
+    };
+    http_fixture *server = http_fixture_start(routes, 2);
+    CHECK(server != NULL);
+    if (server == NULL) {
+        return;
+    }
+    unsigned short port = http_fixture_port(server);
+    snprintf(extra, sizeof extra, "Location: http://%s:%u/target\r\n", location_host, (unsigned)port);
+    url_of(url, sizeof url, "127.0.0.1", port, "/start");
+    download_request request = write_request(url, "PATCH");
+    download_answer answer = send_request(&request);
+    CHECK(answer.outcome == DOWNLOAD_STATUS && answer.status == 307);
+    CHECK(answer.bytes == 0);
+    download_answer_release(&answer);
+    char *log = http_fixture_stop(server);
+    http_fixture_free(server);
+    CHECK(log != NULL && occurrences(log, WRITE_BODY) == 1 && strstr(log, "/target") == NULL);
+    free(log);
+}
+
+static void a_write_is_never_redirected_to_the_same_host_or_another(void) {
+    a_write_is_never_redirected("127.0.0.1");
+    a_write_is_never_redirected("localhost");
+}
+
+static void expect_refused_unsent(const download_request *request) {
+    download_answer answer = send_request(request);
+    CHECK(answer.outcome == DOWNLOAD_REFUSED);
+    download_answer_release(&answer);
+}
+
+static void an_unusable_method_body_or_header_is_refused_before_anything_is_sent(void) {
+    char url[128];
+    const http_route routes[] = {{"/write", 201, NULL, "{}", 2, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL}};
+    http_fixture *server = http_fixture_start(routes, 1);
+    CHECK(server != NULL);
+    if (server == NULL) {
+        return;
+    }
+    url_of(url, sizeof url, "127.0.0.1", http_fixture_port(server), "/write");
+    const char *const methods[] = {"PO ST", "post", "", "PATCH\r\nX-Injected: 1"};
+    for (size_t index = 0; index < 4; index++) {
+        download_request request = write_request(url, methods[index]);
+        expect_refused_unsent(&request);
+    }
+    download_request missing_body = write_request(url, "POST");
+    missing_body.body = NULL;
+    expect_refused_unsent(&missing_body);
+    download_request read_with_body = write_request(url, NULL);
+    expect_refused_unsent(&read_with_body);
+    download_request split_type = write_request(url, "POST");
+    split_type.content_type = "application/json\r\nX-Injected: 1";
+    expect_refused_unsent(&split_type);
+    download_request split_authorization = write_request(url, "POST");
+    split_authorization.authorization = "token a\r\nX-Injected: 1";
+    expect_refused_unsent(&split_authorization);
+    static const char *const split_lines[] = {"Accept: text/plain\nX-Injected: 1", NULL};
+    download_request split_line = write_request(url, "POST");
+    split_line.header_lines = split_lines;
+    expect_refused_unsent(&split_line);
+    char *log = http_fixture_stop(server);
+    http_fixture_free(server);
+    CHECK(log != NULL && log[0] == '\0');
+    free(log);
+}
+
+static void header_lines_are_sent(void) {
+    char url[128];
+    const http_route routes[] = {{"/file", 200, NULL, "ok", 2, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL}};
+    http_fixture *server = http_fixture_start(routes, 1);
+    CHECK(server != NULL);
+    if (server == NULL) {
+        return;
+    }
+    url_of(url, sizeof url, "127.0.0.1", http_fixture_port(server), "/file");
+    static const char *const lines[] = {"Accept: text/event-stream", "X-Caller: download-test", NULL};
+    download_request request = limited_request_for(url, 5000, 16);
+    request.header_lines = lines;
+    download_answer answer = send_request(&request);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED);
+    download_answer_release(&answer);
+    char *log = http_fixture_stop(server);
+    http_fixture_free(server);
+    CHECK(log != NULL && strstr(log, "Accept: text/event-stream\r\n") != NULL &&
+          strstr(log, "X-Caller: download-test\r\n") != NULL);
+    free(log);
+}
+
+#if defined(_WIN32)
+static download_answer fetch_closed_at(unsigned short port, int point) {
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", port, "/file");
+    download_windows_close_at(point);
+    download_answer answer = fetch(url, NULL, 5000, BODY_LENGTH);
+    download_windows_close_at(0);
+    return answer;
+}
+
+static void a_handle_the_deadline_closed_is_never_read_and_a_settled_answer_stands(void) {
+    const http_route routes[] = {
+        {"/file", 200, NULL, body, BODY_LENGTH, HTTP_ROUTE_BODY_LENGTH, ETAG, LAST_MODIFIED, 0, 0, NULL}};
+    http_fixture *server = http_fixture_start(routes, 1);
+    CHECK(server != NULL);
+    if (server == NULL) {
+        return;
+    }
+    download_answer answer = fetch_closed_at(http_fixture_port(server), DOWNLOAD_CLOSE_AFTER_RECEIVE);
+    CHECK(answer.outcome == DOWNLOAD_CUT_OFF && answer.cut == DOWNLOAD_CUT_DEADLINE && answer.status == 0);
+    CHECK(answer.bytes == 0);
+    download_answer_release(&answer);
+    answer = fetch_closed_at(http_fixture_port(server), DOWNLOAD_CLOSE_AFTER_EXCHANGE);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.bytes == BODY_LENGTH);
+    check_text(answer.etag, ETAG, "etag of an answer settled before the close");
+    download_answer_release(&answer);
+    free(http_fixture_stop(server));
+    http_fixture_free(server);
+}
+#else
+static void clear_proxy_environment(void) {
+    const char *names[] = {"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy",
+                           "ALL_PROXY",  "no_proxy",   "NO_PROXY"};
+    for (size_t index = 0; index < sizeof names / sizeof names[0]; index++) {
+        unsetenv(names[index]);
+    }
+}
+
+static void libcurl_honours_https_proxy_and_no_proxy_when_none_is_named(void) {
+    http_fixture *proxy = http_fixture_start_proxy(HTTP_PROXY_REFUSES, NULL);
+    CHECK(proxy != NULL);
+    if (proxy == NULL) {
+        return;
+    }
+    char proxy_url[64];
+    snprintf(proxy_url, sizeof proxy_url, "http://127.0.0.1:%u", (unsigned)http_fixture_port(proxy));
+    setenv("HTTPS_PROXY", proxy_url, 1);
+    download_answer through = fetch("https://catalog.invalid/index.json", NULL, 5000, BODY_LENGTH);
+    CHECK(through.outcome == DOWNLOAD_REFUSED && strstr(through.detail, "502") != NULL);
+    setenv("NO_PROXY", "catalog.invalid", 1);
+    download_answer past = fetch("https://catalog.invalid/index.json", NULL, 5000, BODY_LENGTH);
+    CHECK(past.outcome == DOWNLOAD_REFUSED && past.host_unresolved);
+    unsetenv("NO_PROXY");
+    unsetenv("HTTPS_PROXY");
+    char *log = http_fixture_stop(proxy);
+    http_fixture_free(proxy);
+    CHECK(log != NULL && occurrences(log, "CONNECT catalog.invalid:443 HTTP/1.1") == 1);
+    free(log);
+    download_answer_release(&through);
+    download_answer_release(&past);
+}
+
+static void a_stopped_transfer_is_settled_by_its_own_flag_whatever_libcurl_reports(void) {
+    download_curl_use_library(DOWNLOAD_FAKE_CURL);
+    download_answer answer = fetch("https://forge.invalid/refused", NULL, 5000, BODY_LENGTH);
+    CHECK(answer.outcome == DOWNLOAD_STATUS);
+    CHECK(answer.status == 401);
+    download_answer_release(&answer);
+    answer = fetch("https://forge.invalid/large", NULL, 5000, 1);
+    CHECK(answer.outcome == DOWNLOAD_TOO_LARGE);
+    download_answer_release(&answer);
+    download_request write = write_request("https://forge.invalid/refused", "PATCH");
+    answer = send_request(&write);
+    CHECK(answer.outcome == DOWNLOAD_STATUS);
+    CHECK(answer.status == 401);
+    download_answer_release(&answer);
+    download_curl_use_library(NULL);
+}
+
+static download_answer fetch_through_fake_curl(const char *version) {
+    setenv("DOWNLOAD_FAKE_CURL_VERSION", version, 1);
+    download_curl_use_library(DOWNLOAD_FAKE_CURL);
+    download_answer answer = fetch("https://forge.invalid/large", NULL, 5000, BODY_LENGTH);
+    download_curl_use_library(NULL);
+    unsetenv("DOWNLOAD_FAKE_CURL_VERSION");
+    return answer;
+}
+
+static void a_libcurl_older_than_7_54_is_refused(void) {
+    download_answer answer = fetch_through_fake_curl("7.53.9");
+    CHECK(answer.outcome == DOWNLOAD_REFUSED);
+    CHECK(strstr(answer.detail, "7.53.9") != NULL);
+    CHECK(answer.fix != NULL && strstr(answer.fix, "7.54") != NULL);
+    download_answer_release(&answer);
+    answer = fetch_through_fake_curl("7.54.0");
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED);
+    download_answer_release(&answer);
+}
+#endif
+
+#if defined(__linux__)
+static void a_linux_without_libcurl_is_refused_naming_the_package(void) {
+    download_curl_use_library("libdownload-no-such-curl.so.4");
+    download_answer answer = fetch("https://catalog.invalid/index.json", NULL, 5000, BODY_LENGTH);
+    CHECK(answer.outcome == DOWNLOAD_REFUSED);
+    check_text(answer.fix, "install the libcurl package (libcurl4 on Debian and Ubuntu)", "libcurl fix");
+    download_curl_use_library(NULL);
+    download_answer_release(&answer);
+}
+#endif
+
+int main(void) {
+#if !defined(_WIN32)
+    clear_proxy_environment();
+#endif
+    prepare_body();
+    download_allow_plain_http(1);
+    run_against_the_server();
+    authorization_is_not_sent_after_a_cross_host_redirect();
+    authorization_follows_a_redirect_to_the_same_host();
+    authorization_is_not_sent_after_a_redirect_to_another_port();
+    a_fetch_never_outlives_its_deadline();
+    post_sends_its_body_and_type();
+    a_write_is_never_redirected_to_the_same_host_or_another();
+    an_unusable_method_body_or_header_is_refused_before_anything_is_sent();
+    header_lines_are_sent();
+#if defined(_WIN32)
+    a_handle_the_deadline_closed_is_never_read_and_a_settled_answer_stands();
+#else
+    libcurl_honours_https_proxy_and_no_proxy_when_none_is_named();
+    a_stopped_transfer_is_settled_by_its_own_flag_whatever_libcurl_reports();
+    a_libcurl_older_than_7_54_is_refused();
+#endif
+#if defined(__linux__)
+    a_linux_without_libcurl_is_refused_naming_the_package();
+#endif
+    return check_summary("transport_test");
+}

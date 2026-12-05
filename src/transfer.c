@@ -1,0 +1,339 @@
+#include "transfer.h"
+#include "memory_internal.h"
+#include "request.h"
+
+#include <ctype.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+void download_refuse(download_answer *answer, const char *fix, const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(answer->detail, sizeof answer->detail, format, arguments);
+    va_end(arguments);
+    answer->outcome = DOWNLOAD_REFUSED;
+    answer->fix = fix;
+}
+
+void download_mark_host_unresolved(download_answer *answer) {
+    answer->host_unresolved = 1;
+}
+
+static void release_values(download_answer *answer) {
+    for (size_t index = 0; answer->header_values != NULL && index < answer->header_count; index++) {
+        download_release(answer->header_values[index]);
+        answer->header_values[index] = NULL;
+    }
+}
+
+void download_answer_release(download_answer *answer) {
+    release_values(answer);
+    download_release(answer->header_values);
+    download_release(answer->etag);
+    download_release(answer->last_modified);
+    download_release(answer->body);
+    answer->header_values = NULL;
+    answer->header_count = 0;
+    answer->etag = NULL;
+    answer->last_modified = NULL;
+    answer->body = NULL;
+}
+
+void download_out_of_memory(download_answer *answer) {
+    download_answer_release(answer);
+    answer->detail[0] = 0;
+    answer->fix = NULL;
+    answer->outcome = DOWNLOAD_OUT_OF_MEMORY;
+}
+
+int download_answer_start(download_answer *answer) {
+    if (answer->size < sizeof *answer) {
+        if (answer->size >= offsetof(download_answer, outcome) + sizeof answer->outcome) {
+            answer->outcome = DOWNLOAD_REFUSED;
+        }
+        return 0;
+    }
+    uint32_t size = answer->size;
+    memset(answer, 0, sizeof *answer);
+    answer->size = size;
+    answer->outcome = DOWNLOAD_REFUSED;
+    return 1;
+}
+
+static size_t count_names(const char *const *names) {
+    size_t count = 0;
+    while (names != NULL && names[count] != NULL) {
+        count++;
+    }
+    return count;
+}
+
+static int start_values(transfer *state) {
+    download_answer *answer = state->answer;
+    state->name_count = count_names(state->request.response_header_names);
+    if (state->name_count == 0) {
+        return 1;
+    }
+    answer->header_values = download_allocate(state->name_count * sizeof *answer->header_values);
+    if (answer->header_values == NULL) {
+        return 0;
+    }
+    memset(answer->header_values, 0, state->name_count * sizeof *answer->header_values);
+    answer->header_count = state->name_count;
+    return 1;
+}
+
+int transfer_start(transfer *state, const download_request *request, download_answer *answer,
+                   const transfer_consumer *consumer) {
+    memset(state, 0, sizeof *state);
+    state->answer = answer;
+    state->consumer = *consumer;
+    download_sha256_start(&state->hash);
+    if (!download_answer_start(answer)) {
+        return 0;
+    }
+    if (request == NULL || request->size < sizeof *request) {
+        download_refuse(answer, "send a request whose size covers its first shape",
+                        "the request is smaller than its first shape");
+        return 0;
+    }
+    memcpy(&state->request, request, sizeof state->request);
+    if (!download_request_is_usable(&state->request, answer)) {
+        return 0;
+    }
+    if (!start_values(state)) {
+        download_out_of_memory(answer);
+        return 0;
+    }
+    return 1;
+}
+
+void transfer_begin_response(transfer *state, long status) {
+    download_answer *answer = state->answer;
+    state->status = status;
+    state->declared_known = 0;
+    state->declared = 0;
+    release_values(answer);
+    download_release(answer->etag);
+    download_release(answer->last_modified);
+    answer->etag = NULL;
+    answer->last_modified = NULL;
+}
+
+static int names(const char *name, size_t length, const char *wanted) {
+    if (length != strlen(wanted)) {
+        return 0;
+    }
+    for (size_t index = 0; index < length; index++) {
+        if (tolower((unsigned char)name[index]) != tolower((unsigned char)wanted[index])) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/** The value without the blanks and line ends around it. */
+static const char *trimmed(const char *value, size_t *length) {
+    while (*length > 0 && (value[0] == ' ' || value[0] == '\t')) {
+        value++;
+        (*length)--;
+    }
+    while (*length > 0 && (value[*length - 1] == ' ' || value[*length - 1] == '\t' || value[*length - 1] == '\r' ||
+                           value[*length - 1] == '\n')) {
+        (*length)--;
+    }
+    return value;
+}
+
+/** Keeps the first value a response sends for a slot, as WinHTTP answers a name with its first. */
+static int keep_first(char **slot, const char *value, size_t length) {
+    if (*slot != NULL) {
+        return 1;
+    }
+    *slot = download_copy_text(value, length);
+    return *slot != NULL;
+}
+
+static int parse_declared(transfer *state, const char *value, size_t length) {
+    int digits = length > 0 && length < 20 && strspn(value, "0123456789") >= length;
+    if (digits) {
+        uint64_t number = 0;
+        for (size_t index = 0; index < length; index++) {
+            number = number * 10 + (uint64_t)(value[index] - '0');
+        }
+        state->declared = number;
+    }
+    state->declared_known = digits;
+    return 1;
+}
+
+int transfer_keep_header(transfer *state, const char *name, size_t name_length, const char *value,
+                         size_t value_length) {
+    download_answer *answer = state->answer;
+    value = trimmed(value, &value_length);
+    int kept = 1;
+    if (names(name, name_length, "etag")) {
+        kept = keep_first(&answer->etag, value, value_length);
+    } else if (names(name, name_length, "last-modified")) {
+        kept = keep_first(&answer->last_modified, value, value_length);
+    } else if (names(name, name_length, "content-length")) {
+        kept = parse_declared(state, value, value_length);
+    }
+    for (size_t index = 0; kept && index < state->name_count; index++) {
+        if (names(name, name_length, state->request.response_header_names[index])) {
+            kept = keep_first(&answer->header_values[index], value, value_length);
+        }
+    }
+    return kept;
+}
+
+int transfer_follows_redirects(const transfer *state) {
+    return strcmp(download_request_method(&state->request), "GET") == 0;
+}
+
+static int is_success(long status) {
+    return status >= 200 && status <= 299;
+}
+
+static int passes_limit(const transfer *state, uint64_t total) {
+    return state->request.limited && total > state->request.byte_limit;
+}
+
+static transfer_stop judge_head(transfer *state) {
+    int wants_body = state->status != 304 && (is_success(state->status) || state->consumer.takes_every_status);
+    if (wants_body && state->declared_known && passes_limit(state, state->declared)) {
+        return STOP_TOO_LARGE;
+    }
+    transfer_stop heard = state->consumer.head == NULL
+                              ? STOP_NONE
+                              : state->consumer.head(state->consumer.context, state->status,
+                                                     (const char *const *)state->answer->header_values,
+                                                     state->name_count, state->declared_known, state->declared);
+    if (heard != STOP_NONE) {
+        return heard;
+    }
+    return wants_body ? STOP_NONE : STOP_NO_BODY;
+}
+
+int transfer_take_head(transfer *state) {
+    state->head_taken = 1;
+    state->answer->status = state->status;
+    state->stop = judge_head(state);
+    return state->stop == STOP_NONE;
+}
+
+int transfer_take(transfer *state, const uint8_t *bytes, size_t length) {
+    if (state->stop != STOP_NONE) {
+        return 0;
+    }
+    if (transfer_is_cancelled(state)) {
+        state->stop = STOP_CANCELLED;
+        return 0;
+    }
+    if (passes_limit(state, state->bytes + length) || state->bytes + length < state->bytes) {
+        state->stop = STOP_TOO_LARGE;
+        return 0;
+    }
+    download_sha256_add(&state->hash, bytes, length);
+    state->bytes += length;
+    state->stop = state->consumer.bytes == NULL || length == 0
+                      ? STOP_NONE
+                      : state->consumer.bytes(state->consumer.context, bytes, length);
+    return state->stop == STOP_NONE;
+}
+
+int transfer_is_cancelled(const transfer *state) {
+    return download_cancel_is_stopped(state->request.cancel);
+}
+
+void transfer_settle_completed(transfer *state) {
+    download_answer *answer = state->answer;
+    answer->status = state->status;
+    answer->declared_known = state->declared_known;
+    answer->declared = state->declared;
+    if (state->status == 304) {
+        answer->outcome = DOWNLOAD_NOT_MODIFIED;
+    } else if (state->declared_known && state->bytes != state->declared && state->status != 204 &&
+               (is_success(state->status) || state->consumer.takes_every_status)) {
+        transfer_settle_cut(state, DOWNLOAD_CUT_SHORT);
+    } else if (!is_success(state->status)) {
+        answer->outcome = DOWNLOAD_STATUS;
+    } else {
+        answer->outcome = DOWNLOAD_RECEIVED;
+    }
+}
+
+void transfer_settle_cut(transfer *state, download_cut cut) {
+    download_answer *answer = state->answer;
+    answer->outcome = DOWNLOAD_CUT_OFF;
+    answer->cut = cut;
+    answer->declared_known = state->declared_known;
+    answer->declared = state->declared;
+    if (cut == DOWNLOAD_CUT_SHORT) {
+        snprintf(answer->detail, sizeof answer->detail, "%s ended after %llu of the %llu bytes it declared",
+                 state->request.url, (unsigned long long)state->bytes, (unsigned long long)state->declared);
+        answer->fix = DOWNLOAD_NETWORK_FIX;
+    }
+}
+
+void transfer_settle_timed_out(transfer *state, download_cut cut) {
+    download_answer *answer = state->answer;
+    const char *what = cut == DOWNLOAD_CUT_IDLE      ? "sent nothing for"
+                       : cut == DOWNLOAD_CUT_CONNECT ? "could not be connected to within"
+                                                     : "did not finish within";
+    unsigned milliseconds = cut == DOWNLOAD_CUT_IDLE      ? state->request.idle_milliseconds
+                            : cut == DOWNLOAD_CUT_CONNECT ? download_connect_milliseconds(&state->request)
+                                                          : state->request.deadline_milliseconds;
+    transfer_settle_cut(state, cut);
+    snprintf(answer->detail, sizeof answer->detail, "%s %s %u ms", state->request.url, what, milliseconds);
+    answer->fix = DOWNLOAD_NETWORK_FIX;
+}
+
+static void settle_too_large(transfer *state) {
+    download_answer *answer = state->answer;
+    answer->outcome = DOWNLOAD_TOO_LARGE;
+    answer->declared_known = state->declared_known;
+    answer->declared = state->declared;
+    snprintf(answer->detail, sizeof answer->detail, "%s served more than the %llu bytes the request allows",
+             state->request.url, (unsigned long long)state->request.byte_limit);
+    answer->fix = DOWNLOAD_PUBLISHED_FIX;
+}
+
+void transfer_settle_stopped(transfer *state) {
+    download_answer *answer = state->answer;
+    answer->status = state->status;
+    switch (state->stop) {
+    case STOP_NO_BODY:
+        transfer_settle_completed(state);
+        break;
+    case STOP_TOO_LARGE:
+        settle_too_large(state);
+        break;
+    case STOP_UNWRITABLE:
+        answer->outcome = DOWNLOAD_UNWRITABLE;
+        snprintf(answer->detail, sizeof answer->detail, "the body of %s could not be written", state->request.url);
+        answer->fix = "free space where the file is written, or name a writable destination";
+        break;
+    case STOP_OUT_OF_MEMORY:
+        download_out_of_memory(answer);
+        break;
+    case STOP_CANCELLED:
+        answer->outcome = DOWNLOAD_CANCELLED;
+        snprintf(answer->detail, sizeof answer->detail, "the transfer of %s was cancelled", state->request.url);
+        answer->fix = NULL;
+        break;
+    case STOP_IDLE:
+        transfer_settle_timed_out(state, DOWNLOAD_CUT_IDLE);
+        break;
+    default:
+        answer->outcome = DOWNLOAD_STOPPED_BY_SINK;
+        break;
+    }
+}
+
+void transfer_finish(transfer *state) {
+    download_answer *answer = state->answer;
+    answer->bytes = state->bytes;
+    download_sha256_hex(&state->hash, answer->sha256);
+}

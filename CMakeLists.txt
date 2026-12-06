@@ -11,6 +11,7 @@ else()
     set(download_is_top_level OFF)
 endif()
 option(DOWNLOAD_TESTS "Build download's tests" ${download_is_top_level})
+option(DOWNLOAD_TEST_HOOKS_LIBRARY "Define download_test_hooks for a consumer's tests, without download's own" OFF)
 
 function(download_strict_warnings target)
     if(MSVC)
@@ -46,11 +47,14 @@ install(TARGETS download ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(DIRECTORY include/download DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 # The same sources with the test hooks compiled in: plain http, failing allocations, a stand-in libcurl, a fixed partial
-# name. Defined only when the tests are built, so no other build can link it in place of the shipped library.
-if(DOWNLOAD_TESTS)
+# name. Defined only for tests, download's own or a consumer's, so no other build can link it in place of the shipped
+# library.
+if(DOWNLOAD_TESTS OR DOWNLOAD_TEST_HOOKS_LIBRARY)
     add_library(download_test_hooks STATIC EXCLUDE_FROM_ALL ${download_sources})
     download_library(download_test_hooks)
     target_compile_definitions(download_test_hooks PUBLIC DOWNLOAD_TEST_HOOKS)
+endif()
+if(DOWNLOAD_TESTS)
     enable_testing()
     add_subdirectory(test)
 endif()

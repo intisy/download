@@ -11,12 +11,75 @@
 #include <bcrypt.h>
 
 #define LOCK_POLL_MILLISECONDS 25u
+#define EXTENDED_FROM 248u
 
 struct download_file_lock {
     HANDLE file;
 };
 
-/** path as UTF-16 with its slashes turned, NULL with *out_of_memory set when memory ran out or 0 when not UTF-8. */
+/** Whether path already names the device namespace, which takes no further prefix. */
+static int has_device_prefix(const wchar_t *path) {
+    return wcsncmp(path, L"\\\\?\\", 4) == 0 || wcsncmp(path, L"\\\\.\\", 4) == 0;
+}
+
+/** The full form of wide, or NULL when the system gives none; *out_of_memory set when memory ran out. */
+static wchar_t *full_path_of(const wchar_t *wide, int *out_of_memory) {
+    DWORD needed = GetFullPathNameW(wide, 0, NULL, NULL);
+    wchar_t *full = needed == 0 ? NULL : download_allocate((size_t)needed * sizeof(wchar_t));
+    *out_of_memory = needed != 0 && full == NULL;
+    if (full != NULL && GetFullPathNameW(wide, needed, full, NULL) >= needed) {
+        download_release(full);
+        return NULL;
+    }
+    return full;
+}
+
+/** full with the extended-length prefix, `\\?\` or, for a share, `\\?\UNC\`; NULL when memory ran out. */
+static wchar_t *extended_of(const wchar_t *full) {
+    int is_share = wcsncmp(full, L"\\\\", 2) == 0;
+    const wchar_t *prefix = is_share ? L"\\\\?\\UNC\\" : L"\\\\?\\";
+    const wchar_t *rest = is_share ? full + 2 : full;
+    size_t length = wcslen(prefix) + wcslen(rest) + 1;
+    wchar_t *extended = download_allocate(length * sizeof(wchar_t));
+    if (extended != NULL) {
+        wcscpy(extended, prefix);
+        wcscat(extended, rest);
+    }
+    return extended;
+}
+
+/**
+ * wide itself, or, when its full form reaches EXTENDED_FROM characters, that full form with the extended-length
+ * prefix; NULL with *out_of_memory set when memory ran out. wide is taken over either way.
+ *
+ * @implNote Past MAX_PATH a plain path is refused by CreateFileW, MoveFileExW and the rest, and a folder's limit is
+ * MAX_PATH less 12, so the prefix starts at 248 characters, as `spisor/library`'s `spisor_wide_path` does. The full
+ * form comes first because the system resolves no `.` or `..` and takes no forward slash under the prefix.
+ */
+static wchar_t *extended_if_long(wchar_t *wide, int *out_of_memory) {
+    if (has_device_prefix(wide) || wcslen(wide) < EXTENDED_FROM) {
+        return wide;
+    }
+    wchar_t *full = full_path_of(wide, out_of_memory);
+    if (full == NULL || wcslen(full) < EXTENDED_FROM) {
+        download_release(full);
+        if (*out_of_memory) {
+            download_release(wide);
+            return NULL;
+        }
+        return wide;
+    }
+    download_release(wide);
+    wchar_t *extended = extended_of(full);
+    download_release(full);
+    *out_of_memory = extended == NULL;
+    return extended;
+}
+
+/**
+ * path as UTF-16 with its slashes turned, and the extended-length prefix past EXTENDED_FROM characters; NULL with
+ * *out_of_memory set when memory ran out, or not set when path is not UTF-8.
+ */
 static wchar_t *wide_path(const char *path, int *out_of_memory) {
     *out_of_memory = 0;
     int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
@@ -32,7 +95,7 @@ static wchar_t *wide_path(const char *path, int *out_of_memory) {
     for (wchar_t *at = wide; *at != 0; at++) {
         *at = *at == L'/' ? L'\\' : *at;
     }
-    return wide;
+    return extended_if_long(wide, out_of_memory);
 }
 
 FILE *download_open_file(const char *path, int for_writing, int *out_of_memory) {
@@ -47,10 +110,31 @@ static int is_folder(const wchar_t *path) {
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
 
+/** The index just past `\server\share\` at from, which no folder below a share can be made above. */
+static size_t past_share(const wchar_t *wide, size_t from) {
+    const wchar_t *server_end = wcschr(wide + from, L'\\');
+    const wchar_t *share_end = server_end == NULL ? NULL : wcschr(server_end + 1, L'\\');
+    return share_end == NULL ? wcslen(wide) : (size_t)(share_end - wide) + 1;
+}
+
+/** How much of wide is its root, which is never made: a drive, a share, either under the extended-length prefix. */
+static size_t root_length(const wchar_t *wide) {
+    if (wcsncmp(wide, L"\\\\?\\UNC\\", 8) == 0) {
+        return past_share(wide, 8);
+    }
+    if (wcsncmp(wide, L"\\\\?\\", 4) == 0) {
+        return wcslen(wide) >= 7 && wide[5] == L':' ? 7 : 4;
+    }
+    if (wcslen(wide) >= 3 && wide[1] == L':') {
+        return 3;
+    }
+    return wide[0] == L'\\' && wide[1] == L'\\' ? past_share(wide, 2) : 1;
+}
+
 /** Makes every folder of wide up to, and with make_last also, its last part. */
 static int make_folders_of(wchar_t *wide, int make_last) {
     size_t length = wcslen(wide);
-    size_t start = length >= 3 && wide[1] == L':' ? 3 : (wide[0] == L'\\' && wide[1] == L'\\' ? 2 : 1);
+    size_t start = root_length(wide);
     for (size_t index = start; index <= length; index++) {
         int at_end = index == length;
         if (!(wide[index] == L'\\' || (at_end && make_last))) {

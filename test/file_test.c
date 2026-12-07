@@ -13,6 +13,8 @@
 
 #include "check.h"
 #include "download/file.h"
+#include "file_internal.h"
+#include "file_system.h"
 #include "hooks.h"
 #include "http_fixture.h"
 #include "request_support.h"
@@ -60,7 +62,7 @@ static download_answer fetch_path(const char *path, const char *sha256, const ch
 }
 
 static void expect_no_partial(const char *label) {
-    if (scratch_count_named(folder, ".partial-") != 0) {
+    if (scratch_count_named(folder, ".download-") != 0) {
         fprintf(stderr, "%s: a partial file is left\n", label);
         check_failures++;
     }
@@ -195,7 +197,7 @@ static void something_planted_at_the_partial_name_is_never_written_through(void)
     char victim[1200];
     char planted[1300];
     snprintf(victim, sizeof victim, "%s/victim.txt", folder);
-    snprintf(planted, sizeof planted, "%s.partial-planted", destination);
+    snprintf(planted, sizeof planted, "%s/.download-planted.partial", folder);
     CHECK(scratch_write(victim, "precious contents", 17));
     int linked = scratch_plant_link(planted, victim);
     if (!linked) {
@@ -216,6 +218,56 @@ static void something_planted_at_the_partial_name_is_never_written_through(void)
     check_text(contents, linked ? "precious contents" : "planted contents", "what the planted name leads to");
     download_answer_release(&answer);
     scratch_remove(planted);
+}
+
+/** Fetches /file under its pin into path, expecting it stored there whole and no partial file left in its folder. */
+static void expect_stored_at(const char *path, const char *path_folder, const char *label) {
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", port, "/file");
+    download_request request = limited_request_for(url, 5000, BODY_LENGTH);
+    download_answer answer = empty_answer();
+    download_fetch_into_file(&request, path, body_sha256, &answer);
+    if (answer.outcome != DOWNLOAD_RECEIVED) {
+        fprintf(stderr, "%s: outcome %d: %s\n", label, (int)answer.outcome, answer.detail);
+    }
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED);
+    char stored[DOWNLOAD_SHA256_HEX_SIZE] = "";
+    CHECK(download_hash_file(path, stored) == HASHED);
+    check_text(stored, body_sha256, label);
+    if (scratch_count_named(path_folder, ".download-") != 0) {
+        fprintf(stderr, "%s: a partial file is left\n", label);
+        check_failures++;
+    }
+    CHECK(download_remove_file(path) == 1);
+    download_answer_release(&answer);
+}
+
+/**
+ * A destination whose path passes MAX_PATH is stored: Windows takes such a path only with the extended-length
+ * prefix, and the partial file beside it is longer still.
+ */
+static void a_destination_past_260_characters_is_stored(void) {
+    char deep[1200];
+    snprintf(deep, sizeof deep, "%s", folder);
+    while (strlen(deep) < 300) {
+        strcat(deep, "/a-folder-with-a-long-enough-name");
+    }
+    char path[1300];
+    snprintf(path, sizeof path, "%s/file.bin", deep);
+    expect_stored_at(path, deep, "a destination past 260 characters");
+}
+
+/**
+ * A destination whose name is near the 255 a file name may hold is stored: the partial file is named apart from it,
+ * so a long name never puts the partial file's name past the limit.
+ */
+static void a_destination_named_near_the_name_limit_is_stored(void) {
+    char name[256];
+    memset(name, 'n', 240);
+    memcpy(name + 240, ".bin", 5);
+    char path[1400];
+    snprintf(path, sizeof path, "%s/%s", folder, name);
+    expect_stored_at(path, folder, "a name near the limit");
 }
 
 int main(void) {
@@ -246,6 +298,8 @@ int main(void) {
     another_status_stores_nothing();
     an_unusable_order_is_refused();
     something_planted_at_the_partial_name_is_never_written_through();
+    a_destination_past_260_characters_is_stored();
+    a_destination_named_near_the_name_limit_is_stored();
     free(http_fixture_stop(server));
     http_fixture_free(server);
     return check_summary("file_test");

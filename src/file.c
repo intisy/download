@@ -61,32 +61,52 @@ static void refuse_unwritable(download_answer *answer, const char *destination) 
     answer->outcome = DOWNLOAD_UNWRITABLE;
 }
 
-/** Names the partial file beside destination per process, per call and by a random part; 0 with no random part. */
+/** How much of destination is its folder, the separator after it included; 0 for a bare name. */
+static size_t folder_length(const char *destination) {
+    const char *last = strrchr(destination, '/');
+#if defined(_WIN32)
+    const char *backslash = strrchr(destination, '\\');
+    last = backslash != NULL && (last == NULL || backslash > last) ? backslash : last;
+#endif
+    return last == NULL ? 0 : (size_t)(last - destination) + 1;
+}
+
+/** Writes `<destination's folder>.download-<part>.partial` into path. */
+static void name_in_folder(const char *destination, const char *part, char *path, size_t size) {
+    snprintf(path, size, "%.*s.download-%s.partial", (int)folder_length(destination), destination, part);
+}
+
+/**
+ * Names the partial file in destination's folder by a random part alone; 0 with no random part.
+ *
+ * @implNote The name is short and of fixed length whatever the destination's name, so a destination whose name or path
+ * is near its limit (NAME_MAX on POSIX, MAX_PATH before the extended-length prefix on Windows) never has a partial
+ * file past it. The random part means no other program can name it in advance and plant something there.
+ */
 static int name_with_random_part(const char *destination, char *path, size_t size) {
     char random[17];
     if (!download_random_text(random)) {
         return 0;
     }
-    snprintf(path, size, "%s.partial-%lu-%lu-%s", destination, download_process_id(), download_next_number(), random);
+    name_in_folder(destination, random, path, size);
     return 1;
 }
 
 #ifdef DOWNLOAD_TEST_HOOKS
-static const char *fixed_partial_suffix;
+static const char *fixed_partial_part;
 
 void download_use_partial_suffix(const char *suffix) {
-    fixed_partial_suffix = suffix;
+    fixed_partial_part = suffix;
 }
 
 static int name_partial(const char *destination, char *path, size_t size) {
-    if (fixed_partial_suffix == NULL) {
+    if (fixed_partial_part == NULL) {
         return name_with_random_part(destination, path, size);
     }
-    snprintf(path, size, "%s.partial-%s", destination, fixed_partial_suffix);
+    name_in_folder(destination, fixed_partial_part, path, size);
     return 1;
 }
 #else
-/** @implNote The random part means no other program can name the partial file in advance and plant something there. */
 static int name_partial(const char *destination, char *path, size_t size) {
     return name_with_random_part(destination, path, size);
 }

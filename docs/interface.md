@@ -46,7 +46,9 @@ without a body, whatever length its answer declares.
   is written, and renames it over the destination only once the hash matches the pinned sha256 (64 lowercase hex
   digits; NULL takes any body and reports its hash). HASH_MISMATCH and every other failure remove the partial file and
   leave the destination as it stood. A 304 to a request that carried no validator is refused. The partial file is named
-  per process, per call and by a random part, and created only where nothing stands, never through a link at its name;
+  `.download-<16 random hex digits>.partial` in the destination's folder, short and of one length whatever the
+  destination's name, so a name near NAME_MAX or a path near MAX_PATH never puts the partial file past either; it is
+  created only where nothing stands, never through a link at its name;
   something planted there makes the fetch UNWRITABLE. On POSIX it is created readable by its owner alone (mode 0600),
   and the file is given the mode any file the process creates would have, 0666 less the umask, just before it is put
   in place; on Windows it inherits its folder's access rules. Lifted from `spisor/library`'s `runtime/src/fetch.c`.

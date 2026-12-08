@@ -29,7 +29,7 @@ int download_url_is_loopback(const char *url);
 
 /**
  * Whether request may take url, as its first (from NULL) or after a redirect from `from`: a usable https url, or the
- * test hook's http when no proxy is named. A loopback url is never taken through a named proxy, which WinHTTP would go
+ * test hook's http when no proxy is named, and after a redirect one the request's hop check, when it has one, allows. A loopback url is never taken through a named proxy, which WinHTTP would go
  * around, and never after a redirect from a host that is not loopback.
  *
  * @implNote Loopback is judged by how the host is written, never by what it resolves to: a name that resolves to

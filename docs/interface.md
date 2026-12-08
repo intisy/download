@@ -12,8 +12,8 @@ safe from any thread.
 
 `download_request` (`fetch.h`) names the url, the method (NULL is GET), a body with its content type for a write, whole
 `Name: value` header lines, the Authorization value, secret header lines, the validators `etag` and `last_modified`,
-the limits, the response header names it wants, an optional proxy with credentials, and an optional cancellation
-token. Before anything is sent the library refuses:
+the limits, the response header names it wants, an optional proxy with credentials, an optional cancellation token,
+and an optional hop check for redirects. Before anything is sent the library refuses:
 
 - a url that is not https (plain http exists only behind the test hook, compiled out of the shipped library), or that
   holds a blank, a control character, a backslash or credentials, or whose host is neither a name of letters, digits,
@@ -29,7 +29,9 @@ token. Before anything is sent the library refuses:
 
 TLS is always verified against the system's trust store, with no option to turn it off. A non-GET is never redirected:
 its 3xx answers as STATUS, so a body is never sent somewhere the caller did not name. A GET follows at most five
-redirects, each one a url the request may take. `authorization` and `secret_header_lines` reach only the url's own
+redirects, each one a url the request may take and, when the request sets a `hop_check`, one that check allows: it
+is asked with `hop_context` for every redirect target before that hop is contacted, and a 0 from it ends the transfer
+as REFUSED, so a caller that limits where a request may go holds every hop to the same rule. `authorization` and `secret_header_lines` reach only the url's own
 origin, its scheme, host and port: a redirect anywhere else is followed without them. `header_lines` go to every hop,
 which is why no credential may be among them: an API key belongs in `secret_header_lines`. Hosts are compared with A to
 Z folded and nothing else, and a literal address by its bytes. A redirect from a host that is not loopback to one that

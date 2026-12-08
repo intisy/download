@@ -555,6 +555,13 @@ static void a_request_sized_to_its_first_shape_is_served_and_read_no_further(voi
     }
     CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.bytes == 2);
     download_answer_release(&answer);
+    download_request secrets_shape = limited_request_for(url, 5000, 16);
+    secrets_shape.size = (uint32_t)(offsetof(download_request, secret_header_lines) + sizeof(const char *const *));
+    memset(&secrets_shape.hop_check, 0xA5, sizeof secrets_shape.hop_check);
+    memset(&secrets_shape.hop_context, 0xA5, sizeof secrets_shape.hop_context);
+    answer = send_request(&secrets_shape);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.bytes == 2);
+    download_answer_release(&answer);
     download_request smaller = limited_request_for(url, 5000, 16);
     smaller.size = (uint32_t)offsetof(download_request, cancel);
     answer = send_request(&smaller);
@@ -562,6 +569,70 @@ static void a_request_sized_to_its_first_shape_is_served_and_read_no_further(voi
     download_answer_release(&answer);
     free(http_fixture_stop(server));
     http_fixture_free(server);
+}
+
+/** What a hop check heard: each url it was asked, and the answer it gives. */
+typedef struct hop_record {
+    int allow;
+    unsigned asked;
+    char last[160];
+} hop_record;
+
+static int check_hop(void *context, const char *url) {
+    hop_record *record = context;
+    record->asked++;
+    snprintf(record->last, sizeof record->last, "%s", url);
+    return record->allow;
+}
+
+/** Runs a GET through a redirect to another origin with `record` as its hop check, NULL for none. */
+static char *redirect_with_hop_check(hop_record *record, download_outcome *outcome) {
+    char extra[200];
+    char url[128];
+    http_route routes[2] = {
+        {"/start", 302, extra, "", 0, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL},
+        {"/target", 200, NULL, "ok", 2, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL},
+    };
+    http_fixture *server = http_fixture_start(routes, 2);
+    CHECK(server != NULL);
+    if (server == NULL) {
+        return NULL;
+    }
+    unsigned short port = http_fixture_port(server);
+    snprintf(extra, sizeof extra, "Location: http://localhost:%u/target\r\n", (unsigned)port);
+    url_of(url, sizeof url, "127.0.0.1", port, "/start");
+    download_request request = limited_request_for(url, 5000, 16);
+    if (record != NULL) {
+        request.hop_check = check_hop;
+        request.hop_context = record;
+    }
+    download_answer answer = send_request(&request);
+    *outcome = answer.outcome;
+    download_answer_release(&answer);
+    char *log = http_fixture_stop(server);
+    http_fixture_free(server);
+    return log;
+}
+
+/** A hop check is asked for every url a redirect leads to, and one it refuses is never contacted. */
+static void a_hop_check_decides_every_redirect_before_it_is_followed(void) {
+    char expected[128];
+    download_outcome outcome = DOWNLOAD_OUT_OF_MEMORY;
+    hop_record refusing = {0, 0, ""};
+    char *log = redirect_with_hop_check(&refusing, &outcome);
+    CHECK(outcome == DOWNLOAD_REFUSED && refusing.asked == 1);
+    CHECK(log != NULL && strstr(log, "GET /start ") != NULL && strstr(log, "GET /target ") == NULL);
+    snprintf(expected, sizeof expected, "http://localhost:");
+    CHECK(strncmp(refusing.last, expected, strlen(expected)) == 0 && strstr(refusing.last, "/target") != NULL);
+    free(log);
+    hop_record allowing = {1, 0, ""};
+    log = redirect_with_hop_check(&allowing, &outcome);
+    CHECK(outcome == DOWNLOAD_RECEIVED && allowing.asked == 1);
+    CHECK(log != NULL && strstr(log, "GET /target ") != NULL);
+    free(log);
+    log = redirect_with_hop_check(NULL, &outcome);
+    CHECK(outcome == DOWNLOAD_RECEIVED && log != NULL && strstr(log, "GET /target ") != NULL);
+    free(log);
 }
 
 static void header_lines_are_sent(void) {
@@ -717,6 +788,7 @@ int main(void) {
     a_url_holding_a_blank_or_a_control_character_is_refused_unsent();
     a_head_request_is_answered_without_a_body();
     secret_header_lines_stay_with_the_url_origin();
+    a_hop_check_decides_every_redirect_before_it_is_followed();
     a_request_sized_to_its_first_shape_is_served_and_read_no_further();
 #if defined(_WIN32)
     a_handle_the_deadline_closed_is_never_read_and_a_settled_answer_stands();

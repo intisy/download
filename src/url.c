@@ -2,6 +2,7 @@
 #include "request.h"
 #include "text.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -96,10 +97,33 @@ int download_same_origin(const char *first, const char *other) {
            same_host(&first_origin, &other_origin);
 }
 
+int download_origin_text(const char *url, char *text, size_t size) {
+    download_origin origin;
+    if (size > 0) {
+        text[0] = '\0';
+    }
+    if (!download_url_origin(url, &origin)) {
+        return 0;
+    }
+    int length = snprintf(text, size, "%s://%s:%u", origin.scheme, origin.host, origin.port);
+    if (length < 0 || (size_t)length >= size) {
+        if (size > 0) {
+            text[0] = '\0';
+        }
+        return 0;
+    }
+    return 1;
+}
+
 int download_url_is_loopback(const char *url) {
     download_origin origin;
     return download_url_origin(url, &origin) &&
            download_is_loopback(&origin.address, origin.host, strlen(origin.host));
+}
+
+/** Whether the caller's hop check, when it set one, lets a redirect go to `url`. */
+static int is_hop_allowed(const download_request *request, const char *url) {
+    return request->hop_check == NULL || request->hop_check(request->hop_context, url) != 0;
 }
 
 int download_may_follow(const download_request *request, const char *from, const char *url) {
@@ -108,8 +132,9 @@ int download_may_follow(const download_request *request, const char *from, const
         return 0;
     }
     int scheme_allowed = request->proxy == NULL ? download_is_network_url(url) : download_is_https_url(url);
-    if (!scheme_allowed || !download_url_is_loopback(url)) {
-        return scheme_allowed;
+    int allowed = scheme_allowed;
+    if (scheme_allowed && download_url_is_loopback(url)) {
+        allowed = request->proxy == NULL && (from == NULL || download_url_is_loopback(from));
     }
-    return request->proxy == NULL && (from == NULL || download_url_is_loopback(from));
+    return allowed && (from == NULL || is_hop_allowed(request, url));
 }

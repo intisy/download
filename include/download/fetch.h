@@ -35,7 +35,10 @@ extern "C" {
  * request through a CONNECT tunnel, with `proxy_user` and `proxy_password` sent as Basic credentials when given.
  * `cancel`, when not NULL, stops the transfer from another thread. The first shape ends at `cancel`.
  * `secret_header_lines`, appended after it, are whole lines held to the rule `authorization` is held to: an API key
- * belongs there, never in `header_lines`.
+ * belongs there, never in `header_lines`. `hop_check`, appended after those, is asked with `hop_context` for every url
+ * a redirect leads to before it is followed, once the rules below allowed it: answering 0 refuses that hop, ending the
+ * transfer as REFUSED without contacting it. It runs on the transfer's thread; NULL follows every redirect the rules
+ * allow.
  *
  * @implNote A request whose method is not GET is never redirected: a 3xx answers STATUS, so a body is never sent to an
  * address the caller did not name. `authorization` and `secret_header_lines` reach only the scheme, host and port the
@@ -43,6 +46,9 @@ extern "C" {
  * anything is sent. TLS is always verified against the system's trust store. A request naming a proxy never goes
  * around it: a proxy that refuses the tunnel is REFUSED, and nothing is sent directly or as plain proxying.
  */
+/** A caller's verdict on one redirect target: 1 lets the transfer follow it, 0 refuses it. */
+typedef int (*download_hop_check)(void *context, const char *url);
+
 typedef struct download_request {
     uint32_t size;
     const char *url;
@@ -65,6 +71,8 @@ typedef struct download_request {
     const char *proxy_password;
     download_cancel *cancel;
     const char *const *secret_header_lines;
+    download_hop_check hop_check;
+    void *hop_context;
 } download_request;
 
 typedef enum download_outcome {

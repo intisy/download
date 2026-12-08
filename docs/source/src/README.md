@@ -26,5 +26,5 @@ The library's sources. A request is checked in `request.c` before anything is se
 - [transport_curl.c](../../../src/transport_curl.c) - libcurl loaded at run time: the hops, the tunnel, and the idle deadline and token polled in its progress callback
 - [transport_windows.c](../../../src/transport_windows.c) - WinHTTP: the hops, the tunnel, and the deadline, idle and token timers that close the request handle
 - [url.c](../../../src/url.c) - a url's origin, whether two urls share one, and which url a request may take first or after a redirect
-- [url.h](../../../src/url.h) - the origin and the rules for what a request may reach
+- [url.h](../../../src/url.h) - the origin and the rules for what a request may reach, beside the public `download/origin.h`
 <!-- end generated -->

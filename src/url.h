@@ -3,6 +3,7 @@
 
 #include "address.h"
 #include "download/fetch.h"
+#include "download/origin.h"
 
 #define DOWNLOAD_HOST_LIMIT 256
 
@@ -22,8 +23,6 @@ typedef struct download_origin {
  */
 int download_url_origin(const char *url, download_origin *origin);
 
-/** Whether two urls share scheme, host and port, a name compared with A to Z folded and an address by its bytes. */
-int download_same_origin(const char *first, const char *other);
 
 /** Whether url names this machine's loopback, however its host is spelled. */
 int download_url_is_loopback(const char *url);

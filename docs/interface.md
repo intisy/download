@@ -1,6 +1,6 @@
 # The interface
 
-Six public headers under `include/download/`, every symbol prefixed `download_`. The request, the answer and the
+Seven public headers under `include/download/`, every symbol prefixed `download_`. The request, the answer and the
 stream are size-prefixed: the caller sets `size`, and each struct has a fixed first shape. The library refuses one
 smaller than that, copies from the caller no more than its size covers, and reads every member appended since as zero,
 so a member appended later never makes an older caller rebuild. The request's first shape ends at `cancel`;
@@ -37,6 +37,14 @@ is is refused whether or not a proxy is named. That rule reads how a host is wri
 resolving to 127.0.0.1 is followed, so a remote server can still lead the client to a local service through one. Both
 stacks follow redirects by hand to hold these rules exactly, whatever the libcurl version. A HEAD request is answered
 without a body, whatever length its answer declares.
+
+## Origins
+
+`origin.h` publishes the origin rule above for a caller that decides, before it sends anything, what a url may reach:
+`download_same_origin` answers whether two urls are one origin, and `download_origin_text` writes a url's origin as
+`scheme://host:port`, the port always named, in at most `DOWNLOAD_ORIGIN_TEXT_SIZE` bytes. Both read a url exactly as a
+request does, so a url the library would refuse has no origin and shares none, and a caller's check can never take a
+url differently from the transfer that sends it.
 
 ## Three ways to take the answer
 

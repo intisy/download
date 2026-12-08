@@ -2,6 +2,7 @@
 #include "request.h"
 #include "text.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -94,6 +95,24 @@ int download_same_origin(const char *first, const char *other) {
     return download_url_origin(first, &first_origin) && download_url_origin(other, &other_origin) &&
            strcmp(first_origin.scheme, other_origin.scheme) == 0 && first_origin.port == other_origin.port &&
            same_host(&first_origin, &other_origin);
+}
+
+int download_origin_text(const char *url, char *text, size_t size) {
+    download_origin origin;
+    if (size > 0) {
+        text[0] = '\0';
+    }
+    if (!download_url_origin(url, &origin)) {
+        return 0;
+    }
+    int length = snprintf(text, size, "%s://%s:%u", origin.scheme, origin.host, origin.port);
+    if (length < 0 || (size_t)length >= size) {
+        if (size > 0) {
+            text[0] = '\0';
+        }
+        return 0;
+    }
+    return 1;
 }
 
 int download_url_is_loopback(const char *url) {

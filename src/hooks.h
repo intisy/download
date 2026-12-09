@@ -9,7 +9,11 @@
 
 #include <stdint.h>
 
-/** Lets the transport take plain http: urls, which only a loopback test fixture serves, since it carries no TLS. */
+/**
+ * Lets the transport take plain http: urls, which only a loopback test fixture serves, since it carries no TLS, directly
+ * and through a named proxy, so a test can carry a request through a proxy fixture to a server it can answer without
+ * TLS. A loopback host is still never reached through a proxy.
+ */
 void download_allow_plain_http(int allowed);
 
 /** Makes the given allocation from now fail, 1 being the next; 0 disarms. Resets the attempt count either way. */

@@ -401,17 +401,8 @@ static int relay_once(http_fixture *fixture, fixture_socket from, fixture_socket
     return send_all(to, buffer, (size_t)received);
 }
 
-static void relay(http_fixture *fixture, fixture_socket client, const char *head) {
-    char authority[300];
-    if (sscanf(head, "CONNECT %299s ", authority) != 1) {
-        return;
-    }
-    fixture_socket target = connect_to(authority);
-    if (target == INVALID_FIXTURE_SOCKET) {
-        answer_text(client, "HTTP/1.1 502 Fixture Cannot Reach\r\nContent-Length: 0\r\n\r\n");
-        return;
-    }
-    answer_text(client, "HTTP/1.1 200 Connection established\r\n\r\n");
+/** Relays both ways between the client and the target until either closes, recording what the client sent. */
+static void relay_between(http_fixture *fixture, fixture_socket client, fixture_socket target) {
     int open = 1;
     while (open && !is_raised(&fixture->stopping)) {
         fd_set readable;
@@ -431,18 +422,62 @@ static void relay(http_fixture *fixture, fixture_socket client, const char *head
             open = relay_once(fixture, target, client, 0);
         }
     }
+}
+
+/** The authority a tunnel reaches: the one the fixture carries every request to, else the one the CONNECT names. */
+static fixture_socket tunnel_target(const http_fixture *fixture, const char *authority) {
+    return connect_to(fixture->mode == HTTP_PROXY_CARRIES ? fixture->expected : authority);
+}
+
+static void relay(http_fixture *fixture, fixture_socket client, const char *head) {
+    char authority[300];
+    if (sscanf(head, "CONNECT %299s ", authority) != 1) {
+        return;
+    }
+    fixture_socket target = tunnel_target(fixture, authority);
+    if (target == INVALID_FIXTURE_SOCKET) {
+        answer_text(client, "HTTP/1.1 502 Fixture Cannot Reach\r\nContent-Length: 0\r\n\r\n");
+        return;
+    }
+    answer_text(client, "HTTP/1.1 200 Connection established\r\n\r\n");
+    relay_between(fixture, client, target);
+    close_socket(target);
+}
+
+/**
+ * Forwards an absolute-form request, `GET http://host:port/path HTTP/1.1` as a client sends plain http to a proxy, to
+ * the authority the fixture carries every request to, its target written in origin form, then relays the answer.
+ */
+static void forward(http_fixture *fixture, fixture_socket client, const char *head) {
+    const char *scheme = strstr(head, " http://");
+    const char *line_end = strstr(head, "\r\n");
+    const char *path = scheme == NULL ? NULL : strchr(scheme + strlen(" http://"), '/');
+    if (scheme == NULL || path == NULL || line_end == NULL || path > line_end) {
+        answer_text(client, "HTTP/1.1 400 Fixture Reads No Absolute Form\r\nContent-Length: 0\r\n\r\n");
+        return;
+    }
+    fixture_socket target = connect_to(fixture->expected);
+    if (target == INVALID_FIXTURE_SOCKET) {
+        answer_text(client, "HTTP/1.1 502 Fixture Cannot Reach\r\nContent-Length: 0\r\n\r\n");
+        return;
+    }
+    if (send_all(target, head, (size_t)(scheme + 1 - head)) && send_all(target, path, strlen(path))) {
+        relay_between(fixture, client, target);
+    }
     close_socket(target);
 }
 
 static void serve_proxy(http_fixture *fixture, fixture_socket connection, const char *head) {
     int is_connect = strncmp(head, "CONNECT ", 8) == 0;
-    if (fixture->mode == HTTP_PROXY_REFUSES || !is_connect) {
+    if (fixture->mode == HTTP_PROXY_CARRIES && !is_connect) {
+        forward(fixture, connection, head);
+    } else if (fixture->mode == HTTP_PROXY_REFUSES || !is_connect) {
         answer_text(connection, "HTTP/1.1 502 Fixture Refuses\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     } else if (fixture->mode == HTTP_PROXY_WANTS_CREDENTIALS &&
                !header_equals(head, "Proxy-Authorization", fixture->expected)) {
         answer_text(connection, "HTTP/1.1 407 Fixture Wants Credentials\r\nProxy-Authenticate: Basic "
                                 "realm=\"fixture\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-    } else if (fixture->mode == HTTP_PROXY_RELAYS) {
+    } else if (fixture->mode == HTTP_PROXY_RELAYS || fixture->mode == HTTP_PROXY_CARRIES) {
         relay(fixture, connection, head);
     } else {
         answer_text(connection, "HTTP/1.1 200 Connection established\r\n\r\n");

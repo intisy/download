@@ -131,7 +131,7 @@ int download_may_follow(const download_request *request, const char *from, const
     if (!download_url_origin(url, &origin)) {
         return 0;
     }
-    int scheme_allowed = request->proxy == NULL ? download_is_network_url(url) : download_is_https_url(url);
+    int scheme_allowed = download_is_network_url(url);
     int allowed = scheme_allowed;
     if (scheme_allowed && download_url_is_loopback(url)) {
         allowed = request->proxy == NULL && (from == NULL || download_url_is_loopback(from));

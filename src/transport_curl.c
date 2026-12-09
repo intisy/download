@@ -419,8 +419,7 @@ static int configure_limits(const curl_api *api, curl_handle *curl, const transf
 static int configure(const curl_api *api, curl_handle *curl, hop *current, curl_slist *headers, char *error_buffer,
                      unsigned long long started) {
     const download_request *request = &current->state->request;
-    long protocols = download_plain_http_is_allowed() && request->proxy == NULL ? CURLPROTO_HTTP | CURLPROTO_HTTPS
-                                                                                : CURLPROTO_HTTPS;
+    long protocols = download_plain_http_is_allowed() ? CURLPROTO_HTTP | CURLPROTO_HTTPS : CURLPROTO_HTTPS;
     curl_data_function header_function = take_header;
     curl_data_function body_function = take_body;
     return api->easy_setopt(curl, CURLOPT_URL, current->url) == CURLE_OK &&

@@ -40,7 +40,8 @@ typedef enum http_proxy_mode {
     HTTP_PROXY_REFUSES,
     HTTP_PROXY_RECORDS_TUNNEL,
     HTTP_PROXY_WANTS_CREDENTIALS,
-    HTTP_PROXY_RELAYS
+    HTTP_PROXY_RELAYS,
+    HTTP_PROXY_CARRIES
 } http_proxy_mode;
 
 typedef struct http_fixture http_fixture;
@@ -55,7 +56,9 @@ http_fixture *http_fixture_start_ipv6(const http_route *routes, size_t count);
  * A loopback proxy recording every request head. REFUSES answers 502. RECORDS_TUNNEL answers 200 and then records
  * the raw bytes the client sends into the tunnel. WANTS_CREDENTIALS answers 407 to a CONNECT without the
  * Proxy-Authorization `expected` names and records like RECORDS_TUNNEL one that carries it. RELAYS opens the tunnel
- * to the host the CONNECT names and relays both ways, recording what the client sent.
+ * to the host the CONNECT names and relays both ways, recording what the client sent. CARRIES carries every request to
+ * the authority `expected` names, `host:port`, whatever host it names: a CONNECT tunnelled there as RELAYS tunnels one,
+ * and an absolute-form request, as a client sends plain http to a proxy, forwarded there in origin form.
  */
 http_fixture *http_fixture_start_proxy(http_proxy_mode mode, const char *expected);
 

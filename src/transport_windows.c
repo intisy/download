@@ -718,17 +718,12 @@ static void close_handles(winhttp_handles *handles, hop_io *io) {
     }
 }
 
-/** The hook's plain http, never through a proxy, which carries https alone. */
-static int allows_plain_http(const transfer *state) {
-    return download_plain_http_is_allowed() && state->request.proxy == NULL;
-}
-
 static void take_hop(transfer *state, hop *current) {
     int out_of_memory;
     url_parts parts;
     wchar_t *wide = to_wide_reporting(current->url, &out_of_memory);
     split_result split = wide == NULL ? (out_of_memory ? SPLIT_OUT_OF_MEMORY : SPLIT_MALFORMED)
-                                      : split_url(allows_plain_http(state), wide, &parts);
+                                      : split_url(download_plain_http_is_allowed(), wide, &parts);
     if (split != SPLIT_OK) {
         if (wide != NULL) {
             free_parts(&parts);

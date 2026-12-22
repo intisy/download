@@ -38,6 +38,7 @@ enum {
     CURLOPT_HEADERDATA = 10029,
     CURLOPT_CUSTOMREQUEST = 10036,
     CURLOPT_XFERINFODATA = 10057,
+    CURLOPT_OPENSOCKETDATA = 10164,
     CURLOPT_PROXYUSERNAME = 10175,
     CURLOPT_PROXYPASSWORD = 10176,
     CURLOPT_NOPROXY = 10177,
@@ -412,7 +413,7 @@ static int configure_proxy(const curl_api *api, curl_handle *curl, const downloa
     return set;
 }
 
-static int is_loopback_address(const struct curl_sockaddr *resolved) {
+static host_address address_of(const struct curl_sockaddr *resolved) {
     host_address host;
     memset(&host, 0, sizeof host);
     if (resolved->family == AF_INET) {
@@ -422,13 +423,14 @@ static int is_loopback_address(const struct curl_sockaddr *resolved) {
         host.kind = HOST_IPV6;
         memcpy(host.bytes, &((const struct sockaddr_in6 *)(const void *)&resolved->addr)->sin6_addr, 16);
     }
-    return download_is_loopback(&host, "", 0);
+    return host;
 }
 
-static int open_loopback_socket(void *context, curlsocktype purpose, struct curl_sockaddr *resolved) {
-    (void)context;
+static int open_direct_socket(void *context, curlsocktype purpose, struct curl_sockaddr *resolved) {
+    const hop *current = context;
+    host_address connected = address_of(resolved);
     (void)purpose;
-    if (!is_loopback_address(resolved)) {
+    if (!download_is_address_of(current->url, &connected)) {
         return CURL_SOCKET_BAD;
     }
     int opened = socket(resolved->family, resolved->socktype, resolved->protocol);
@@ -439,16 +441,17 @@ static int open_loopback_socket(void *context, curlsocktype purpose, struct curl
 }
 
 /**
- * Keeps a plain http hop on this machine: past every proxy the environment names, and to a loopback address alone.
+ * Keeps a plain http hop to the address its url writes, past every proxy the environment names.
  *
  * @implNote An older libcurl asks the resolver for localhost, which a DNS search domain can answer with another
  * machine, so the address is judged as the socket is opened.
  */
-static int configure_loopback(const curl_api *api, curl_handle *curl, const hop *current) {
-    curl_socket_function open_socket = open_loopback_socket;
-    return !download_url_is_plain_loopback(current->url) ||
+static int configure_direct(const curl_api *api, curl_handle *curl, hop *current) {
+    curl_socket_function open_socket = open_direct_socket;
+    return !download_goes_direct(current->url) ||
            (api->easy_setopt(curl, CURLOPT_PROXY, "") == CURLE_OK &&
-            api->easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, open_socket) == CURLE_OK);
+            api->easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, open_socket) == CURLE_OK &&
+            api->easy_setopt(curl, CURLOPT_OPENSOCKETDATA, (void *)current) == CURLE_OK);
 }
 
 static long remaining_deadline(const transfer *state, unsigned long long started) {
@@ -484,7 +487,7 @@ static int configure(const curl_api *api, curl_handle *curl, hop *current, curl_
            (transfer_follows_redirects(current->state) || configure_write(api, curl, request)) &&
            api->easy_setopt(curl, CURLOPT_HEADEROPT, (long)CURLHEADER_SEPARATE) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L) == CURLE_OK &&
-           configure_proxy(api, curl, request) && configure_loopback(api, curl, current) &&
+           configure_proxy(api, curl, request) && configure_direct(api, curl, current) &&
            configure_limits(api, curl, current->state, current, started) &&
            api->easy_setopt(curl, CURLOPT_NOSIGNAL, 1L) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_USERAGENT, "download") == CURLE_OK &&

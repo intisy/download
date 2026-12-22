@@ -168,7 +168,8 @@ static int are_deadlines_usable(const download_request *request) {
 static void refuse_url(const download_request *request, const char *shown_url, download_answer *answer) {
     const char *fix = "name the file by an https url with a host name or address and no blank, control character or "
                       "credentials, and no loopback host through a proxy; plain http reaches localhost, 127.0.0.1 and "
-                      "[::1] alone";
+                      "[::1] alone, and an address of the private network when the user listed it: write the address, as in "
+                      "http://192.168.1.5, since a name can lead elsewhere";
     if (request->proxy != NULL) {
         char proxy[DOWNLOAD_DETAIL_SIZE];
         download_refuse(answer, fix, "%s is not a url a request through the proxy %s may reach", shown_url,

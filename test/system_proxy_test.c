@@ -175,6 +175,35 @@ static void a_windows_without_the_proxy_only_policy_signs_in_to_nothing(void) {
     download_windows_refuse_sign_in_options(0);
 }
 
+/**
+ * To this machine's own private address, on a port nothing listens at, so nothing leaves it and no firewall is asked: only
+ * the proxy could answer.
+ */
+static void a_listed_private_address_is_never_reached_through_the_system_proxy(void) {
+    char address[64];
+    char url[128];
+    if (!http_fixture_private_address(address, sizeof address)) {
+        fprintf(stderr, "this machine has no private address: the system proxy is not tried for one\n");
+        return;
+    }
+    http_fixture *proxy = http_fixture_start_proxy(HTTP_PROXY_REFUSES, NULL);
+    wchar_t name[64];
+    name_system_proxy(proxy, name, sizeof name / sizeof name[0]);
+    url_of(url, sizeof url, address, 9, "/file");
+    download_request request = limited_request_for(url, 4000, 16);
+    request.user_listed = 1;
+    download_answer answer = empty_answer();
+    download_windows_use_system_proxy(name, NULL);
+    download_fetch_into_memory(&request, &answer);
+    download_windows_use_system_proxy(NULL, NULL);
+    CHECK(answer.outcome != DOWNLOAD_RECEIVED && answer.outcome != DOWNLOAD_STATUS);
+    CHECK(strstr(answer.detail, "is not a usable url") == NULL);
+    CHECK(http_fixture_connections(proxy) == 0);
+    download_answer_release(&answer);
+    free(http_fixture_stop(proxy));
+    http_fixture_free(proxy);
+}
+
 /** A server asking for NTLM is answered no sign-in of the Windows user, which a local listener could pass on. */
 static void a_plain_http_server_is_never_handed_the_windows_sign_in(void) {
     static const http_route route = {"/file", 401, "WWW-Authenticate: NTLM\r\nWWW-Authenticate: Negotiate\r\n", "no", 2,
@@ -199,6 +228,7 @@ static void a_plain_http_server_is_never_handed_the_windows_sign_in(void) {
 int main(void) {
     a_plain_http_request_never_goes_through_the_system_proxy();
     a_plain_http_server_is_never_handed_the_windows_sign_in();
+    a_listed_private_address_is_never_reached_through_the_system_proxy();
     only_the_systems_own_proxy_is_handed_the_windows_sign_in();
     a_named_proxy_given_credentials_is_handed_those_alone();
     an_origin_past_the_system_proxy_is_never_handed_the_windows_sign_in();

@@ -126,6 +126,19 @@ static void a_plain_http_redirect_stays_on_the_loopback_hosts(void) {
     expect_log(target, "the redirect's target", "GET /file ", 1);
 }
 
+/** Refused without the caller's word, whether or not a machine stands there: nothing here is ever sent. */
+static void plain_http_to_the_private_network_is_refused_unless_listed(void) {
+    expect_refused("http://192.168.1.5:9/file");
+    expect_refused("http://10.0.0.1:9/file");
+    expect_refused("http://[fd00::1]:9/file");
+    download_request request = limited_request_for("http://nas.local/file", 5000, 64);
+    download_answer answer = empty_answer();
+    request.user_listed = 1;
+    download_fetch_into_memory(&request, &answer);
+    CHECK(answer.outcome == DOWNLOAD_REFUSED && !answer.host_unresolved && strstr(answer.fix, "write the address") != NULL);
+    download_answer_release(&answer);
+}
+
 static void expect_no_secret(const char *url, const char *proxy, download_outcome outcome) {
     download_request request = limited_request_for(url, 5000, 2);
     download_answer answer = empty_answer();
@@ -168,20 +181,36 @@ static void name_the_proxy(const char *value) {
     }
 }
 
-/** A proxy would carry the request, its key included, off this machine in clear text. */
-static void plain_http_never_goes_through_the_environments_proxy(void) {
-    http_fixture *server = http_fixture_start(&file_route, 1);
+/** A proxy would carry the request, its key included, further than the url says, in clear text. */
+static void expect_past_the_environments_proxy(const char *address) {
+    http_fixture *server = http_fixture_start_on(address, &file_route, 1);
+    CHECK(server != NULL);
     http_fixture *proxy = http_fixture_start_proxy(HTTP_PROXY_REFUSES, NULL);
     char proxy_url[64];
     char url[128];
     snprintf(proxy_url, sizeof proxy_url, "http://127.0.0.1:%u", (unsigned)http_fixture_port(proxy));
-    url_of(url, sizeof url, "127.0.0.1", http_fixture_port(server), "/file");
+    url_of(url, sizeof url, address, http_fixture_port(server), "/file");
+    download_request request = limited_request_for(url, 5000, 64);
+    download_answer answer = empty_answer();
+    request.user_listed = 1;
     name_the_proxy(proxy_url);
-    expect_received(url);
+    download_fetch_into_memory(&request, &answer);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED);
+    download_answer_release(&answer);
     name_the_proxy(NULL);
     CHECK(http_fixture_connections(proxy) == 0);
     expect_log(proxy, "the environment's proxy", "http://", 0);
-    expect_log(server, "the loopback server", "GET /file ", 1);
+    expect_log(server, address, "GET /file ", 1);
+}
+
+static void plain_http_never_goes_through_the_environments_proxy(void) {
+    char address[64];
+    expect_past_the_environments_proxy("127.0.0.1");
+    if (http_fixture_private_address(address, sizeof address)) {
+        expect_past_the_environments_proxy(address);
+    } else {
+        fprintf(stderr, "this machine has no private address: only loopback is sent past the proxy here\n");
+    }
 }
 #endif
 
@@ -189,6 +218,7 @@ int main(void) {
     plain_http_reaches_the_three_loopback_hosts();
     loopback_written_any_other_way_is_refused_unsent();
     a_plain_http_redirect_stays_on_the_loopback_hosts();
+    plain_http_to_the_private_network_is_refused_unless_listed();
     no_detail_tells_a_urls_user_part_query_or_fragment();
 #if !defined(_WIN32)
     plain_http_never_goes_through_the_environments_proxy();

@@ -24,7 +24,7 @@ extern "C" {
 
 /**
  * One request. `url` is https, or plain http to `localhost`, `127.0.0.1` or `[::1]` alone, which is sent straight there
- * past any proxy the system or the environment names. `method` NULL is GET, otherwise 1 to 16 capital letters; a GET
+ * past any proxy the system or the environment names, but for what `user_listed` adds. `method` NULL is GET, otherwise 1 to 16 capital letters; a GET
  * carries no body, and a HEAD answer is taken without one. `body` with `body_length` and `content_type` are what a write sends.
  * `header_lines`, NULL-terminated whole `Name: value` lines, are sent on every hop, so they may not carry
  * Authorization, Proxy-Authorization or Cookie. `authorization` is the whole value of an Authorization header.
@@ -39,7 +39,11 @@ extern "C" {
  * belongs there, never in `header_lines`. `hop_check`, appended after those, is asked with `hop_context` for every url
  * a redirect leads to before it is followed, once the rules below allowed it: answering 0 refuses that hop, ending the
  * transfer as REFUSED without contacting it. It runs on the transfer's thread; NULL follows every redirect the rules
- * allow.
+ * allow. `user_listed`, appended after `hop_context`, is 1 when the caller's user listed the address themselves of
+ * every url this request names, or its `hop_check` allows, that is plain http to an address of the private network
+ * (download_travels_in_clear in origin.h). Such a url is refused without it, and a redirect to one without a
+ * `hop_check` is too, unless it stays at the url's own origin; it is sent straight there, past any proxy, and never
+ * through a named one.
  *
  * @implNote A request whose method is not GET is never redirected: a 3xx answers STATUS, so a body is never sent to an
  * address the caller did not name. `authorization` and `secret_header_lines` reach only the scheme, host and port the
@@ -76,6 +80,7 @@ typedef struct download_request {
     const char *const *secret_header_lines;
     download_hop_check hop_check;
     void *hop_context;
+    int user_listed;
 } download_request;
 
 typedef enum download_outcome {

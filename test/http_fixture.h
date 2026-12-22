@@ -53,6 +53,12 @@ http_fixture *http_fixture_start(const http_route *routes, size_t count);
 /** The same server on `address`, an IPv4 one such as 127.0.0.2; NULL where this machine has no such address. */
 http_fixture *http_fixture_start_on(const char *address, const http_route *routes, size_t count);
 
+/**
+ * Writes an IPv4 address of the private network this machine itself has, read from its interfaces, so a connection to it
+ * stays on the machine; 0 when it has none.
+ */
+int http_fixture_private_address(char *address, size_t capacity);
+
 /** The same server on [::1]; NULL where this machine has no IPv6 loopback. */
 http_fixture *http_fixture_start_ipv6(const http_route *routes, size_t count);
 

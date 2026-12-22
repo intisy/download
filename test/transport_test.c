@@ -736,14 +736,19 @@ static void a_stopped_transfer_is_settled_by_its_own_flag_whatever_libcurl_repor
     download_curl_use_library(NULL);
 }
 
-/** An older libcurl asks the resolver for localhost, which may name any machine; plain http is sent to none. */
-static void localhost_resolved_to_another_machine_is_never_sent_plain_http(void) {
+/** An older libcurl asks the resolver for localhost, which may name any machine; plain http is sent to no other address. */
+static void plain_http_is_sent_to_no_address_but_the_urls(void) {
     download_allow_plain_http(0);
     download_curl_use_library(DOWNLOAD_FAKE_CURL);
     download_answer elsewhere = fetch("http://localhost:8080/resolved-elsewhere", NULL, 5000, BODY_LENGTH);
     CHECK(elsewhere.outcome == DOWNLOAD_REFUSED);
     download_answer here = fetch("http://localhost:8080/resolved-here", NULL, 5000, BODY_LENGTH);
     CHECK(here.outcome == DOWNLOAD_RECEIVED);
+    download_request listed = limited_request_for("http://192.168.1.5:8080/resolved-elsewhere", 5000, BODY_LENGTH);
+    listed.user_listed = 1;
+    download_answer other_address = send_request(&listed);
+    CHECK(other_address.outcome == DOWNLOAD_REFUSED);
+    download_answer_release(&other_address);
     download_answer secure = fetch("https://forge.invalid/resolved-elsewhere", NULL, 5000, BODY_LENGTH);
     CHECK(secure.outcome == DOWNLOAD_RECEIVED);
     download_answer_release(&elsewhere);
@@ -812,7 +817,7 @@ int main(void) {
 #else
     libcurl_honours_https_proxy_and_no_proxy_when_none_is_named();
     a_stopped_transfer_is_settled_by_its_own_flag_whatever_libcurl_reports();
-    localhost_resolved_to_another_machine_is_never_sent_plain_http();
+    plain_http_is_sent_to_no_address_but_the_urls();
     a_libcurl_older_than_7_54_is_refused();
 #endif
 #if defined(__linux__)

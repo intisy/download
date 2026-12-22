@@ -32,7 +32,7 @@ and TLS records (`network_test`). WinHTTP takes the proxy per request through `W
 - **libcurl before 7.42.1 sent custom headers to the proxy too**; `CURLOPT_HEADEROPT` is set to separate on every
   request.
 
-## What plain http to loopback would leak, and what stops it
+## What plain http would leak, and what stops it
 
 Measured 2026-12-22 on the same Windows 11 and Ubuntu 24.04.
 
@@ -50,9 +50,9 @@ the system proxy's bypass list, and for any proxy, named or the system's.
 
 | hop | what is set | who may be handed the sign-in |
 |---|---|---|
-| through no proxy of the request's, any url but plain http to loopback | autologon policy `PROXY_ONLY` (3) | the system's own proxy |
+| through no proxy of the request's, any url but a plain http one | autologon policy `PROXY_ONLY` (3) | the system's own proxy |
 | through a named proxy given credentials | the same | nobody: the proxy is sent its Basic credentials alone |
-| through a named proxy given none, and plain http to loopback | `WINHTTP_DISABLE_AUTHENTICATION` | nobody |
+| through a named proxy given none, and plain http | `WINHTTP_DISABLE_AUTHENTICATION` | nobody |
 | any, where Windows refuses the policy | `WINHTTP_DISABLE_AUTHENTICATION` | nobody |
 
 Where Windows takes neither, the request is refused unsent. The last row costs a sign-in to a corporate proxy, and a named

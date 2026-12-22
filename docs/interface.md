@@ -15,7 +15,7 @@ safe from any thread.
 the limits, the response header names it wants, an optional proxy with credentials, an optional cancellation token,
 and an optional hop check for redirects. Before anything is sent the library refuses:
 
-- a url that is neither https nor plain http to `localhost`, `127.0.0.1` or `[::1]` (see below), or that
+- a url that is neither https nor plain http to this machine or a listed private address (see below), or that
   holds a blank, a control character, a backslash or credentials, or whose host is neither a name of letters, digits,
   hyphens and dots nor a literal address in its standard form. A byte past ASCII is refused, since WinHTTP (measured)
   and a libcurl built with IDN map fullwidth `ｌｏｃａｌｈｏｓｔ` or `１２７．０．０．１` onto loopback before they connect, so an
@@ -42,15 +42,30 @@ without a body, whatever length its answer declares.
 
 ## Plain http
 
-Plain http reaches this machine and nothing else: the hosts `localhost`, `127.0.0.1` and `[::1]`, compared as an
-origin's host is, so `LOCALHOST` and `[0:0:0:0:0:0:0:1]` count and `localhost.`, `x.localhost`, `127.0.0.2`, `0.0.0.0`
-and `[::ffff:127.0.0.1]` do not. Such a request is sent straight there: never through a proxy the system or the
-environment names, which would carry it off the machine in clear text, and never through a named one, which is refused.
-Over libcurl the address `localhost` resolved to is judged before a socket is opened, since an older libcurl asks
-the resolver; Windows resolves the name itself, which only its hosts file, an administrator's, can change. A redirect never leads from https to plain http, whatever the hosts, nor
-from plain http to a host outside those three. `download_may_request` (`origin.h`) answers whether a request may take a
-url, for a caller that keeps a list of them. The test hook lifts the host rule, and is compiled out of the shipped
-library.
+Plain http reaches two places and nothing on the internet:
+
+- **this machine**: the hosts `localhost`, `127.0.0.1` and `[::1]`, compared as an origin's host is, so `LOCALHOST` and
+  `[0:0:0:0:0:0:0:1]` count and `localhost.`, `x.localhost`, `127.0.0.2`, `0.0.0.0` and `[::ffff:127.0.0.1]` do not;
+- **an address of the private network the user listed**, which the caller says by setting `user_listed`: IPv4 10/8,
+  172.16/12, 192.168/16 and link-local 169.254/16, IPv6 `fc00::/7` and link-local `fe80::/10`. It is written as the
+  address. A name such as `nas.local` stays https only, since it can resolve to any machine, and so does an IPv4 address
+  inside an IPv6 one. An IPv6 zone is no part of a host the library reads.
+
+**Everything sent to a private address, a key included, can be read by other devices in that network.**
+`download_travels_in_clear` (`origin.h`) answers whether a url is one, for whoever shows it to the user.
+
+Such a request is sent straight to its address: never through a proxy the system or the environment names, which would
+carry it further in clear text, and never through a named one, which is refused. Over libcurl the address is compared as
+the socket is opened with the one the url writes (for `localhost`, any loopback one, since an older libcurl asks the
+resolver). WinHTTP is handed the address itself, which it looks up nowhere; `localhost` Windows resolves itself, which
+only its hosts file, an administrator's, can change.
+
+A redirect never leads from https to plain http, whatever the hosts, nor from plain http to any other host than these. One
+to a private address is followed only with `user_listed` and only where the `hop_check` allows it, or, without a
+`hop_check`, to the url's own origin.
+
+`download_may_request` (`origin.h`) answers whether a request may take a url nobody listed, for a caller that keeps a list
+of them. The test hook lifts the host rule, and is compiled out of the shipped library.
 
 ## Origins
 

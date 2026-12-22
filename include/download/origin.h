@@ -26,7 +26,26 @@ extern "C" {
 int download_same_origin(const char *first, const char *other);
 
 /**
- * Whether a request naming no proxy may take `url`: an https url, or a plain http one whose host is `localhost`,
+ * Whether `url` names this machine, however its host is spelled: `localhost` or a name under it, any address of 127/8,
+ * `0.0.0.0`, and every IPv6 form of loopback, unspecified or IPv4-mapped 127/8. No request to one goes through a named
+ * proxy.
+ */
+int download_is_loopback_url(const char *url);
+
+/**
+ * Whether `url` is plain http to an address of the private network, so everything a request there sends and reads, a
+ * key included, can be read by other devices in that network: IPv4 10/8, 172.16/12, 192.168/16 and link-local
+ * 169.254/16, IPv6 fc00::/7 and link-local fe80::/10. A request takes one only when its caller says the user listed it
+ * (`user_listed` in fetch.h).
+ *
+ * @implNote The host must be written as the address: a name, such as `nas.local`, can resolve to any machine, and an
+ * IPv4-mapped form is no spelling a user has a reason to write, so both are plain http to nowhere. An IPv6 zone is no
+ * host the library reads, so a link-local address is reached only where the system needs none.
+ */
+int download_travels_in_clear(const char *url);
+
+/**
+ * Whether a request naming no proxy may take `url`, whoever named it: an https url, or a plain http one whose host is `localhost`,
  * `127.0.0.1` or `[::1]`. A caller keeping a list of what may be reached asks this of each entry, so it keeps none that
  * a request then refuses. NULL is taken by no request.
  *

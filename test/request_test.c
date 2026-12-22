@@ -72,7 +72,7 @@ static void a_host_past_ascii_has_no_origin_first_or_after_a_redirect(void) {
 }
 
 static void expect_loopback(const char *url, int expected) {
-    if (download_url_is_loopback(url) != expected) {
+    if (download_is_loopback_url(url) != expected) {
         fprintf(stderr, "%s should %sbe loopback\n", url, expected ? "" : "not ");
         check_failures++;
     }
@@ -150,6 +150,108 @@ static void plain_http_is_requested_of_three_loopback_hosts_alone(void) {
     CHECK(!download_may_request(NULL));
 }
 
+static const char *const private_urls[] = {
+    "http://10.0.0.1/", "http://10.255.255.254:11434/v1", "http://172.16.0.1/", "http://172.31.255.254/",
+    "http://192.168.1.5:11434/v1", "HTTP://192.168.1.5/", "http://169.254.7.7/", "http://[fc00::1]/", "http://[fdff::1]:81/",
+    "http://[fe80::1]/", "http://[febf::1]/", "http://[FD00:0:0:0:0:0:0:1]/"};
+
+/** What is not the private network, or is not written as its address. */
+static const char *const never_private_urls[] = {
+    "http://9.255.255.255/", "http://11.0.0.1/", "http://172.15.255.255/", "http://172.32.0.1/", "http://192.167.1.1/",
+    "http://192.169.1.1/", "http://169.253.1.1/", "http://169.255.1.1/", "http://100.64.0.1/", "http://8.8.8.8/",
+    "http://0.0.0.0/", "http://127.0.0.2/", "http://224.0.0.1/", "http://255.255.255.255/", "http://[2001:db8::1]/",
+    "http://[fbff::1]/", "http://[fe00::1]/", "http://[fe7f::1]/", "http://[fec0::1]/", "http://[ff02::1]/",
+    "http://[::ffff:192.168.1.5]/", "http://[::ffff:c0a8:105]/", "http://[::192.168.1.5]/", "http://[64:ff9b::192.168.1.5]/",
+    "http://[2002:c0a8:105::1]/", "http://[fe80::1%25eth0]/", "http://[fe80::1%eth0]/", "http://192.168.1/",
+    "http://192.168.261/", "http://3232235781/", "http://0xc0a80105/", "http://0300.0250.1.5/", "http://192.168.1.05/",
+    "http://192.168.1.5./", "http://192.168.1.5.example.org/", "http://192-168-1-5.example.org/", "http://nas.local/",
+    "http://nas/", "http://router.home.arpa/", "http://192.168.1.5@example.org/", "http://user@192.168.1.5/",
+    "http://192.168.1.5\\@example.org/", "http://192.168.1.5:0/", "http://192.168.1.5:65536/", "http:/192.168.1.5/",
+    "https://192.168.1.5/", "ftp://192.168.1.5/", "192.168.1.5", ""};
+
+static void expect_in_clear(const char *url, int expected) {
+    if (download_travels_in_clear(url) != expected) {
+        fprintf(stderr, "%s should %sbe plain http to the private network\n", url, expected ? "" : "not ");
+        check_failures++;
+    }
+}
+
+static void plain_http_to_the_private_network_is_an_address_there(void) {
+    for (size_t index = 0; index < sizeof private_urls / sizeof private_urls[0]; index++) {
+        expect_in_clear(private_urls[index], 1);
+    }
+    for (size_t index = 0; index < sizeof never_private_urls / sizeof never_private_urls[0]; index++) {
+        expect_in_clear(never_private_urls[index], 0);
+    }
+    expect_in_clear("http://localhost/", 0);
+    CHECK(!download_travels_in_clear(NULL));
+}
+
+static int allow_every_hop(void *context, const char *url) {
+    (void)context;
+    (void)url;
+    return 1;
+}
+
+static void the_private_network_is_reached_in_clear_only_when_the_user_listed_it(void) {
+    download_request request = request_for("http://192.168.1.5/", 5000);
+    for (size_t index = 0; index < sizeof private_urls / sizeof private_urls[0]; index++) {
+        request.user_listed = 0;
+        expect_requestable(private_urls[index], 0);
+        CHECK(!download_may_follow(&request, NULL, private_urls[index]));
+        request.user_listed = 1;
+        CHECK(download_may_follow(&request, NULL, private_urls[index]));
+    }
+    for (size_t index = 0; index < sizeof never_private_urls / sizeof never_private_urls[0]; index++) {
+        int secure = strncmp(never_private_urls[index], "https:", 6) == 0;
+        CHECK(download_may_follow(&request, NULL, never_private_urls[index]) == secure);
+    }
+    CHECK(download_may_follow(&request, NULL, "http://localhost/") && download_may_follow(&request, NULL, "https://a.example/"));
+    CHECK(!download_may_follow(&request, NULL, "http://a.example/"));
+}
+
+static void a_redirect_to_the_private_network_needs_the_callers_word(void) {
+    download_request request = request_for("http://192.168.1.5/", 5000);
+    request.user_listed = 1;
+    CHECK(download_may_follow(&request, "http://192.168.1.5/", "http://192.168.1.5:80/next"));
+    CHECK(!download_may_follow(&request, "http://192.168.1.5/", "http://192.168.1.5:81/next"));
+    CHECK(!download_may_follow(&request, "http://192.168.1.5/", "http://192.168.1.6/next"));
+    CHECK(!download_may_follow(&request, "http://192.168.1.5/", "http://127.0.0.1/next"));
+    CHECK(!download_may_follow(&request, "http://192.168.1.5/", "http://a.example/next"));
+    CHECK(!download_may_follow(&request, "https://192.168.1.5/", "http://192.168.1.5/next"));
+    CHECK(download_may_follow(&request, "http://192.168.1.5/", "https://192.168.1.5/next"));
+    request.hop_check = allow_every_hop;
+    CHECK(download_may_follow(&request, "http://192.168.1.5/", "http://192.168.1.6/next"));
+    CHECK(download_may_follow(&request, "http://127.0.0.1/", "http://192.168.1.6/next"));
+    CHECK(!download_may_follow(&request, "https://a.example/", "http://192.168.1.6/next"));
+    request.user_listed = 0;
+    CHECK(!download_may_follow(&request, "http://127.0.0.1/", "http://192.168.1.6/next"));
+    request.user_listed = 1;
+    request.proxy = "http://proxy.example.org:3128";
+    CHECK(!download_may_follow(&request, NULL, "http://192.168.1.5/"));
+    CHECK(download_may_follow(&request, NULL, "https://192.168.1.5/"));
+}
+
+static void a_direct_connection_goes_to_the_address_the_url_writes(void) {
+    const struct {
+        const char *url;
+        const char *connected;
+        int expected;
+    } judged[] = {{"http://192.168.1.5/", "192.168.1.5", 1}, {"http://192.168.1.5/", "192.168.1.6", 0},
+                  {"http://192.168.1.5/", "127.0.0.1", 0},   {"http://[fd00::1]/", "[fd00:0::1]", 1},
+                  {"http://[fd00::1]/", "[fd00::2]", 0},     {"http://localhost/", "127.0.0.1", 1},
+                  {"http://localhost/", "[::1]", 1},         {"http://localhost/", "192.168.1.5", 0},
+                  {"http://127.0.0.1/", "127.0.0.1", 1},     {"http://127.0.0.1/", "8.8.8.8", 0}};
+    for (size_t index = 0; index < sizeof judged / sizeof judged[0]; index++) {
+        host_address connected = download_read_host(judged[index].connected, strlen(judged[index].connected));
+        if (download_is_address_of(judged[index].url, &connected) != judged[index].expected) {
+            fprintf(stderr, "%s connected to %s should %sdo\n", judged[index].url, judged[index].connected,
+                    judged[index].expected ? "" : "not ");
+            check_failures++;
+        }
+    }
+}
+
 static void a_redirect_never_leaves_https_for_plain_http(void) {
     download_request direct = request_for("https://localhost/", 5000);
     CHECK(!download_may_follow(&direct, "https://localhost/", "http://localhost/next"));
@@ -209,6 +311,10 @@ int main(void) {
     an_origin_folds_ascii_letters_only();
     a_redirect_follows_only_where_the_request_may_go();
     plain_http_is_requested_of_three_loopback_hosts_alone();
+    plain_http_to_the_private_network_is_an_address_there();
+    the_private_network_is_reached_in_clear_only_when_the_user_listed_it();
+    a_redirect_to_the_private_network_needs_the_callers_word();
+    a_direct_connection_goes_to_the_address_the_url_writes();
     a_redirect_never_leaves_https_for_plain_http();
     a_url_is_shown_without_its_user_part_query_or_fragment();
     a_proxy_host_is_a_name_or_an_address();

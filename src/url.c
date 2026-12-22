@@ -78,14 +78,15 @@ int download_url_origin(const char *url, download_origin *origin) {
     return origin->port != 0;
 }
 
+static int same_address(const host_address *first, const host_address *other) {
+    return first->kind == other->kind && memcmp(first->bytes, other->bytes, sizeof first->bytes) == 0;
+}
+
 static int same_host(const download_origin *first, const download_origin *other) {
-    if (first->address.kind != other->address.kind) {
-        return 0;
-    }
-    if (first->address.kind == HOST_NAME) {
+    if (first->address.kind == HOST_NAME && other->address.kind == HOST_NAME) {
         return download_equal_ignoring_case(first->host, strlen(first->host), other->host);
     }
-    return memcmp(first->address.bytes, other->address.bytes, sizeof first->address.bytes) == 0;
+    return same_address(&first->address, &other->address);
 }
 
 int download_same_origin(const char *first, const char *other) {
@@ -136,7 +137,7 @@ const char *download_show_url(const char *url, char *shown) {
     return shown;
 }
 
-int download_url_is_loopback(const char *url) {
+int download_is_loopback_url(const char *url) {
     download_origin origin;
     return download_url_origin(url, &origin) &&
            download_is_loopback(&origin.address, origin.host, strlen(origin.host));
@@ -161,9 +162,37 @@ static int is_named_loopback(const download_origin *origin) {
     }
 }
 
-int download_url_is_plain_loopback(const char *url) {
+/** An address of the private network, link-local ones included, in its own form alone: no IPv4 one inside an IPv6 one. */
+static int is_private_address(const host_address *address) {
+    const unsigned char *bytes = address->bytes;
+    if (address->kind == HOST_IPV4) {
+        return bytes[0] == 10 || (bytes[0] == 172 && (bytes[1] & 0xf0) == 16) || (bytes[0] == 192 && bytes[1] == 168) ||
+               (bytes[0] == 169 && bytes[1] == 254);
+    }
+    return address->kind == HOST_IPV6 &&
+           ((bytes[0] & 0xfe) == 0xfc || (bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80));
+}
+
+int download_travels_in_clear(const char *url) {
     download_origin origin;
-    return download_url_origin(url, &origin) && is_plain_http(&origin) && is_named_loopback(&origin);
+    return download_url_origin(url, &origin) && is_plain_http(&origin) && is_private_address(&origin.address);
+}
+
+int download_goes_direct(const char *url) {
+    download_origin origin;
+    return download_url_origin(url, &origin) && is_plain_http(&origin) &&
+           (is_named_loopback(&origin) || is_private_address(&origin.address));
+}
+
+int download_is_address_of(const char *url, const host_address *connected) {
+    download_origin origin;
+    if (!download_url_origin(url, &origin)) {
+        return 0;
+    }
+    if (origin.address.kind == HOST_NAME) {
+        return is_named_loopback(&origin) && download_is_loopback(connected, "", 0);
+    }
+    return same_address(&origin.address, connected);
 }
 
 int download_may_request(const char *url) {
@@ -184,10 +213,18 @@ static int is_hop_allowed(const download_request *request, const char *url) {
     return request->hop_check == NULL || request->hop_check(request->hop_context, url) != 0;
 }
 
+/** Whether the caller's word that the user listed it covers url: the request's own origin, or one its hop check judges. */
+static int is_listed_in_clear(const download_request *request, const char *from, const char *url) {
+    return request->user_listed && request->proxy == NULL && download_travels_in_clear(url) &&
+           (from == NULL || request->hop_check != NULL || download_same_origin(request->url, url));
+}
+
 int download_may_follow(const download_request *request, const char *from, const char *url) {
-    int allowed = download_may_request(url) && !leaves_https(from, url);
-    if (allowed && download_url_is_loopback(url)) {
-        allowed = request->proxy == NULL && (from == NULL || download_url_is_loopback(from));
+    int unlisted_in_clear = download_travels_in_clear(url) && !is_listed_in_clear(request, from, url);
+    int allowed = !unlisted_in_clear && !leaves_https(from, url) &&
+                  (download_may_request(url) || download_travels_in_clear(url));
+    if (allowed && download_is_loopback_url(url)) {
+        allowed = request->proxy == NULL && (from == NULL || download_is_loopback_url(from));
     }
     return allowed && (from == NULL || is_hop_allowed(request, url));
 }

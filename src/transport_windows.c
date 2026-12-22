@@ -689,10 +689,10 @@ static void exchange(transfer *state, hop *current) {
 
 /**
  * Whether the hop's session takes no proxy of the system's: a request naming its own uses that one alone, and plain
- * http to loopback would leave this machine in clear text through any.
+ * http would go further than its url says, in clear text, through any.
  */
 static int is_direct(const download_request *request, const hop *current) {
-    return request->proxy != NULL || download_url_is_plain_loopback(current->url);
+    return request->proxy != NULL || download_goes_direct(current->url);
 }
 
 static int set_sign_in_option(HINTERNET request, DWORD option, DWORD value, int first_refusal) {

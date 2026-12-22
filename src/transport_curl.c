@@ -10,10 +10,13 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 
 #define ERROR_BUFFER_SIZE 256
 #define FIRST_SUPPORTED_VERSION 0x073600u
@@ -41,6 +44,7 @@ enum {
     CURLOPT_POSTFIELDSIZE_LARGE = 30120,
     CURLOPT_WRITEFUNCTION = 20011,
     CURLOPT_HEADERFUNCTION = 20079,
+    CURLOPT_OPENSOCKETFUNCTION = 20163,
     CURLOPT_XFERINFOFUNCTION = 20219,
     CURLOPT_NOPROGRESS = 43,
     CURLOPT_NOBODY = 44,
@@ -81,7 +85,19 @@ typedef long curl_off_t;
 typedef long long curl_off_t;
 #endif
 
+/** curl.h's enum and struct, under their own names as curl_version_info_data is. */
+typedef enum { CURLSOCKTYPE_IPCXN } curlsocktype;
+struct curl_sockaddr {
+    int family;
+    int socktype;
+    int protocol;
+    unsigned int addrlen;
+    struct sockaddr addr;
+};
+#define CURL_SOCKET_BAD (-1)
+
 typedef void curl_handle;
+typedef int (*curl_socket_function)(void *, curlsocktype, struct curl_sockaddr *);
 typedef size_t (*curl_data_function)(char *, size_t, size_t, void *);
 typedef int (*curl_progress_function)(void *, curl_off_t, curl_off_t, curl_off_t, curl_off_t);
 
@@ -396,6 +412,45 @@ static int configure_proxy(const curl_api *api, curl_handle *curl, const downloa
     return set;
 }
 
+static int is_loopback_address(const struct curl_sockaddr *resolved) {
+    host_address host;
+    memset(&host, 0, sizeof host);
+    if (resolved->family == AF_INET) {
+        host.kind = HOST_IPV4;
+        memcpy(host.bytes, &((const struct sockaddr_in *)(const void *)&resolved->addr)->sin_addr, 4);
+    } else if (resolved->family == AF_INET6) {
+        host.kind = HOST_IPV6;
+        memcpy(host.bytes, &((const struct sockaddr_in6 *)(const void *)&resolved->addr)->sin6_addr, 16);
+    }
+    return download_is_loopback(&host, "", 0);
+}
+
+static int open_loopback_socket(void *context, curlsocktype purpose, struct curl_sockaddr *resolved) {
+    (void)context;
+    (void)purpose;
+    if (!is_loopback_address(resolved)) {
+        return CURL_SOCKET_BAD;
+    }
+    int opened = socket(resolved->family, resolved->socktype, resolved->protocol);
+    if (opened >= 0) {
+        fcntl(opened, F_SETFD, FD_CLOEXEC);
+    }
+    return opened;
+}
+
+/**
+ * Keeps a plain http hop on this machine: past every proxy the environment names, and to a loopback address alone.
+ *
+ * @implNote An older libcurl asks the resolver for localhost, which a DNS search domain can answer with another
+ * machine, so the address is judged as the socket is opened.
+ */
+static int configure_loopback(const curl_api *api, curl_handle *curl, const hop *current) {
+    curl_socket_function open_socket = open_loopback_socket;
+    return !download_url_is_plain_loopback(current->url) ||
+           (api->easy_setopt(curl, CURLOPT_PROXY, "") == CURLE_OK &&
+            api->easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, open_socket) == CURLE_OK);
+}
+
 static long remaining_deadline(const transfer *state, unsigned long long started) {
     unsigned deadline = state->request.deadline_milliseconds;
     if (deadline == 0) {
@@ -419,7 +474,7 @@ static int configure_limits(const curl_api *api, curl_handle *curl, const transf
 static int configure(const curl_api *api, curl_handle *curl, hop *current, curl_slist *headers, char *error_buffer,
                      unsigned long long started) {
     const download_request *request = &current->state->request;
-    long protocols = download_plain_http_is_allowed() ? CURLPROTO_HTTP | CURLPROTO_HTTPS : CURLPROTO_HTTPS;
+    long protocols = download_starts_with_ignoring_case(current->url, "http:") ? CURLPROTO_HTTP : CURLPROTO_HTTPS;
     curl_data_function header_function = take_header;
     curl_data_function body_function = take_body;
     return api->easy_setopt(curl, CURLOPT_URL, current->url) == CURLE_OK &&
@@ -429,7 +484,8 @@ static int configure(const curl_api *api, curl_handle *curl, hop *current, curl_
            (transfer_follows_redirects(current->state) || configure_write(api, curl, request)) &&
            api->easy_setopt(curl, CURLOPT_HEADEROPT, (long)CURLHEADER_SEPARATE) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L) == CURLE_OK &&
-           configure_proxy(api, curl, request) && configure_limits(api, curl, current->state, current, started) &&
+           configure_proxy(api, curl, request) && configure_loopback(api, curl, current) &&
+           configure_limits(api, curl, current->state, current, started) &&
            api->easy_setopt(curl, CURLOPT_NOSIGNAL, 1L) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_USERAGENT, "download") == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_ERRORBUFFER, error_buffer) == CURLE_OK &&

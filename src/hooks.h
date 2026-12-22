@@ -4,13 +4,13 @@
 /**
  * @file
  * Test hooks, defined only when DOWNLOAD_TEST_HOOKS is set, which only the download_test_hooks library does: the shipped
- * library carries none of these symbols, so it refuses http: always and can fail no allocation on purpose.
+ * library carries none of these symbols, so it takes http: to loopback alone and can fail no allocation on purpose.
  */
 
 #include <stdint.h>
 
 /**
- * Lets the transport take plain http: urls, which only a loopback test fixture serves, since it carries no TLS, directly
+ * Lets the transport take plain http: urls to any host, where the shipped library takes them to loopback alone, directly
  * and through a named proxy, so a test can carry a request through a proxy fixture to a server it can answer without
  * TLS. A loopback host is still never reached through a proxy.
  */

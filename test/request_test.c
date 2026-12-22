@@ -126,6 +126,42 @@ static void a_redirect_follows_only_where_the_request_may_go(void) {
     CHECK(!download_may_follow(&proxied, NULL, "http://example.org/next"));
 }
 
+static void expect_requestable(const char *url, int expected) {
+    if (download_may_request(url) != expected) {
+        fprintf(stderr, "%s should %sbe requestable\n", url, expected ? "" : "not ");
+        check_failures++;
+    }
+}
+
+static void plain_http_is_requested_of_three_loopback_hosts_alone(void) {
+    const char *requestable[] = {"https://example.org/", "https://localhost./", "http://localhost/",
+                                 "HTTP://LOCALHOST:11434/v1", "http://127.0.0.1:1/", "http://[::1]:8080/",
+                                 "http://[0:0:0:0:0:0:0:1]/"};
+    const char *refused[] = {"http://example.org/", "http://localhost./", "http://a.localhost/", "http://127.0.0.2/",
+                             "http://0.0.0.0/", "http://[::]/", "http://[::ffff:127.0.0.1]/", "http://[::127.0.0.1]/",
+                             "http://localhost.example.org/", "http://localhost:0/", "http://localhost:65536/",
+                             "http:/localhost/", "http:localhost", "ftp://localhost/", "localhost", ""};
+    for (size_t index = 0; index < sizeof requestable / sizeof requestable[0]; index++) {
+        expect_requestable(requestable[index], 1);
+    }
+    for (size_t index = 0; index < sizeof refused / sizeof refused[0]; index++) {
+        expect_requestable(refused[index], 0);
+    }
+    CHECK(!download_may_request(NULL));
+}
+
+static void a_redirect_never_leaves_https_for_plain_http(void) {
+    download_request direct = request_for("https://localhost/", 5000);
+    CHECK(!download_may_follow(&direct, "https://localhost/", "http://localhost/next"));
+    CHECK(!download_may_follow(&direct, "https://127.0.0.1:8443/", "http://127.0.0.1:8443/next"));
+    CHECK(!download_may_follow(&direct, "https://example.org/", "http://localhost/next"));
+    CHECK(!download_may_follow(&direct, "http://localhost/", "http://example.org/next"));
+    CHECK(download_may_follow(&direct, "http://localhost/", "http://127.0.0.1:81/next"));
+    CHECK(download_may_follow(&direct, "http://localhost/", "https://localhost/next"));
+    direct.proxy = "http://proxy.example.org:3128";
+    CHECK(!download_may_follow(&direct, NULL, "http://localhost/"));
+}
+
 static void a_proxy_host_is_a_name_or_an_address(void) {
     char host[DOWNLOAD_HOST_LIMIT];
     unsigned port = 0;
@@ -151,6 +187,8 @@ int main(void) {
     loopback_is_every_spelling_of_this_machine();
     an_origin_folds_ascii_letters_only();
     a_redirect_follows_only_where_the_request_may_go();
+    plain_http_is_requested_of_three_loopback_hosts_alone();
+    a_redirect_never_leaves_https_for_plain_http();
     a_proxy_host_is_a_name_or_an_address();
     return check_summary("request_test");
 }

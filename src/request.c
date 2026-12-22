@@ -24,15 +24,6 @@ int download_plain_http_is_allowed(void) {
     return plain_http_allowed;
 }
 
-int download_is_https_url(const char *url) {
-    return url != NULL && download_starts_with_ignoring_case(url, "https:");
-}
-
-int download_is_network_url(const char *url) {
-    return download_is_https_url(url) ||
-           (url != NULL && plain_http_allowed && download_starts_with_ignoring_case(url, "http:"));
-}
-
 const char *download_request_method(const download_request *request) {
     return request->method != NULL ? request->method : "GET";
 }
@@ -176,7 +167,8 @@ static int are_deadlines_usable(const download_request *request) {
 
 static void refuse_url(const download_request *request, download_answer *answer) {
     const char *fix = "name the file by an https url with a host name or address and no blank, control character or "
-                      "credentials, and no loopback host through a proxy";
+                      "credentials, and no loopback host through a proxy; plain http reaches localhost, 127.0.0.1 and "
+                      "[::1] alone";
     const char *url = request->url == NULL ? "(no url)" : request->url;
     if (request->proxy != NULL) {
         download_refuse(answer, fix, "%s is not a url a request through the proxy %s may reach", url, request->proxy);

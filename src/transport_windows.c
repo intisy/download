@@ -93,8 +93,8 @@ static size_t without_fragment(const wchar_t *path, size_t length) {
     return length;
 }
 
-/** Splits wide_url, which parts then owns: MALFORMED when it is not an https url, or an http one the hook allows. */
-static split_result split_url(int allow_plain_http, wchar_t *wide_url, url_parts *parts) {
+/** Splits wide_url, which parts then owns: MALFORMED when it is neither an https url nor an http one. */
+static split_result split_url(wchar_t *wide_url, url_parts *parts) {
     memset(parts, 0, sizeof *parts);
     parts->wide_url = wide_url;
     URL_COMPONENTS components;
@@ -106,9 +106,8 @@ static split_result split_url(int allow_plain_http, wchar_t *wide_url, url_parts
     if (parts->wide_url == NULL || !WinHttpCrackUrl(parts->wide_url, 0, 0, &components)) {
         return SPLIT_MALFORMED;
     }
-    int allowed = components.nScheme == INTERNET_SCHEME_HTTPS ||
-                  (allow_plain_http && components.nScheme == INTERNET_SCHEME_HTTP);
-    if (!allowed || components.dwHostNameLength == 0) {
+    int is_http = components.nScheme == INTERNET_SCHEME_HTTPS || components.nScheme == INTERNET_SCHEME_HTTP;
+    if (!is_http || components.dwHostNameLength == 0) {
         return SPLIT_MALFORMED;
     }
     size_t path_length = without_fragment(components.lpszUrlPath,
@@ -136,6 +135,15 @@ static int set_timeouts(HINTERNET session, const download_request *request) {
 static int disable_redirects(HINTERNET request) {
     DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     return WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof policy) != 0;
+}
+
+/**
+ * @implNote WinHTTP answers a server on this machine that asks for NTLM or Negotiate with the Windows user's own
+ * sign-in, under the strictest autologon policy too (measured), which whatever listens on a loopback port could pass on.
+ */
+static int withhold_windows_sign_in(HINTERNET request) {
+    DWORD disabled = WINHTTP_DISABLE_AUTHENTICATION;
+    return WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof disabled) != 0;
 }
 
 /** The method as UTF-16 in method, which holds the 16 capital letters a request may name and a terminator. */
@@ -195,22 +203,21 @@ void download_windows_use_system_proxy(const wchar_t *host_and_port) {
     system_proxy_stand_in = host_and_port;
 }
 
-static HINTERNET open_session(const download_request *request) {
-    if (request->proxy == NULL && system_proxy_stand_in != NULL) {
+static HINTERNET open_session(int direct) {
+    if (!direct && system_proxy_stand_in != NULL) {
         return WinHttpOpen(L"download", WINHTTP_ACCESS_TYPE_NAMED_PROXY, system_proxy_stand_in,
                            WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
     }
-    DWORD access = request->proxy != NULL ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+    DWORD access = direct ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
     return WinHttpOpen(L"download", access, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
 }
 #else
 /**
- * @implNote With no proxy named the session takes the one the user's system settings name, a PAC script or WPAD
- * included (Windows 8.1 and later), which is what lets a machine behind a corporate proxy fetch. A request that names
- * a proxy opens its session with none, so nothing but the named one is ever used.
+ * @implNote A session that is not direct takes the proxy the user's system settings name, a PAC script or WPAD
+ * included (Windows 8.1 and later), which is what lets a machine behind a corporate proxy fetch.
  */
-static HINTERNET open_session(const download_request *request) {
-    DWORD access = request->proxy != NULL ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+static HINTERNET open_session(int direct) {
+    DWORD access = direct ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
     return WinHttpOpen(L"download", access, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
 }
 #endif
@@ -672,11 +679,19 @@ static void exchange(transfer *state, hop *current) {
     download_cancel_set_action(state->request.cancel, NULL, NULL);
 }
 
+/**
+ * Whether the hop's session takes no proxy of the system's: a request naming its own uses that one alone, and plain
+ * http to loopback would leave this machine in clear text through any.
+ */
+static int is_direct(const download_request *request, const hop *current) {
+    return request->proxy != NULL || download_url_is_plain_loopback(current->url);
+}
+
 static int open_handles(const download_request *request, hop *current, winhttp_handles *handles) {
     wchar_t method[METHOD_CAPACITY];
     wide_method(request, method, METHOD_CAPACITY);
     memset(handles, 0, sizeof *handles);
-    handles->session = open_session(request);
+    handles->session = open_session(is_direct(request, current));
     if (handles->session == NULL || !set_timeouts(handles->session, request)) {
         return 0;
     }
@@ -699,6 +714,7 @@ static int open_handles(const download_request *request, hop *current, winhttp_h
                                  WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_HANDLES,
                                  0) != WINHTTP_INVALID_STATUS_CALLBACK;
     return current->io.callback_set && disable_redirects(handles->request) &&
+           (!download_url_is_plain_loopback(current->url) || withhold_windows_sign_in(handles->request)) &&
            (request->proxy == NULL || use_proxy(request, handles->request));
 }
 
@@ -723,7 +739,7 @@ static void take_hop(transfer *state, hop *current) {
     url_parts parts;
     wchar_t *wide = to_wide_reporting(current->url, &out_of_memory);
     split_result split = wide == NULL ? (out_of_memory ? SPLIT_OUT_OF_MEMORY : SPLIT_MALFORMED)
-                                      : split_url(download_plain_http_is_allowed(), wide, &parts);
+                                      : split_url(wide, &parts);
     if (split != SPLIT_OK) {
         if (wide != NULL) {
             free_parts(&parts);
@@ -731,7 +747,7 @@ static void take_hop(transfer *state, hop *current) {
         if (split == SPLIT_OUT_OF_MEMORY) {
             download_out_of_memory(state->answer);
         } else {
-            download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s is not a usable https url", current->url);
+            download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s is not a usable url", current->url);
         }
         return;
     }

@@ -1,5 +1,4 @@
 #include "url.h"
-#include "request.h"
 #include "text.h"
 
 #include <stdio.h>
@@ -121,19 +120,51 @@ int download_url_is_loopback(const char *url) {
            download_is_loopback(&origin.address, origin.host, strlen(origin.host));
 }
 
+static int is_plain_http(const download_origin *origin) {
+    return strcmp(origin->scheme, "http") == 0;
+}
+
+static int is_named_loopback(const download_origin *origin) {
+    static const unsigned char ipv4[16] = {127, 0, 0, 1};
+    static const unsigned char ipv6[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    switch (origin->address.kind) {
+    case HOST_NAME:
+        return download_equal_ignoring_case(origin->host, strlen(origin->host), "localhost");
+    case HOST_IPV4:
+        return memcmp(origin->address.bytes, ipv4, sizeof ipv4) == 0;
+    case HOST_IPV6:
+        return memcmp(origin->address.bytes, ipv6, sizeof ipv6) == 0;
+    default:
+        return 0;
+    }
+}
+
+int download_url_is_plain_loopback(const char *url) {
+    download_origin origin;
+    return download_url_origin(url, &origin) && is_plain_http(&origin) && is_named_loopback(&origin);
+}
+
+int download_may_request(const char *url) {
+    download_origin origin;
+    return download_url_origin(url, &origin) &&
+           (!is_plain_http(&origin) || is_named_loopback(&origin) || download_plain_http_is_allowed());
+}
+
+static int leaves_https(const char *from, const char *url) {
+    download_origin from_origin;
+    download_origin origin;
+    return from != NULL && download_url_origin(from, &from_origin) && download_url_origin(url, &origin) &&
+           !is_plain_http(&from_origin) && is_plain_http(&origin);
+}
+
 /** Whether the caller's hop check, when it set one, lets a redirect go to `url`. */
 static int is_hop_allowed(const download_request *request, const char *url) {
     return request->hop_check == NULL || request->hop_check(request->hop_context, url) != 0;
 }
 
 int download_may_follow(const download_request *request, const char *from, const char *url) {
-    download_origin origin;
-    if (!download_url_origin(url, &origin)) {
-        return 0;
-    }
-    int scheme_allowed = download_is_network_url(url);
-    int allowed = scheme_allowed;
-    if (scheme_allowed && download_url_is_loopback(url)) {
+    int allowed = download_may_request(url) && !leaves_https(from, url);
+    if (allowed && download_url_is_loopback(url)) {
         allowed = request->proxy == NULL && (from == NULL || download_url_is_loopback(from));
     }
     return allowed && (from == NULL || is_hop_allowed(request, url));

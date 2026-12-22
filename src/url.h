@@ -23,14 +23,17 @@ typedef struct download_origin {
  */
 int download_url_origin(const char *url, download_origin *origin);
 
-
 /** Whether url names this machine's loopback, however its host is spelled. */
 int download_url_is_loopback(const char *url);
 
+/** Whether url is plain http to localhost, 127.0.0.1 or [::1], which a transport sends straight there, past any proxy. */
+int download_url_is_plain_loopback(const char *url);
+
 /**
- * Whether request may take url, as its first (from NULL) or after a redirect from `from`: a usable https url, or the
- * test hook's http when no proxy is named, and after a redirect one the request's hop check, when it has one, allows. A loopback url is never taken through a named proxy, which WinHTTP would go
- * around, and never after a redirect from a host that is not loopback.
+ * Whether request may take url, as its first (from NULL) or after a redirect from `from`: one download_may_request
+ * allows, and after a redirect one the request's hop check, when it has one, allows too. A loopback url is never taken
+ * through a named proxy, which WinHTTP would go around, and never after a redirect from a host that is not loopback; a
+ * plain http one never after a redirect from https.
  *
  * @implNote Loopback is judged by how the host is written, never by what it resolves to: a name that resolves to
  * 127.0.0.1, as any public DNS name may, is followed. So a redirect cannot name this machine by its address or as

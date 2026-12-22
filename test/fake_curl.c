@@ -5,13 +5,32 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 /**
  * A libcurl stand-in that reports a transfer the write callback stopped as CURLE_RECV_ERROR (56), as the libcurl
  * macOS ships does over HTTP/2, where the libcurl of Linux distributions reports CURLE_WRITE_ERROR (23). A url ending
- * in "/refused" answers 401 with a declared body; any other answers 200 with an undeclared one.
+ * in "/refused" answers 401 with a declared body; any other answers 200 with an undeclared one. A url ending in
+ * "/resolved-elsewhere" or "/resolved-here" first asks the caller's socket function for a socket to 192.0.2.7 or to
+ * 127.0.0.1, as a libcurl whose resolver answered that address does, and fails to connect when it gives none.
  */
 
 typedef size_t (*data_function)(char *, size_t, size_t, void *);
+
+/** curl.h's own names, so the function type matches the caller's, which -fsanitize=function checks. */
+typedef enum { CURLSOCKTYPE_IPCXN } curlsocktype;
+struct curl_sockaddr {
+    int family;
+    int socktype;
+    int protocol;
+    unsigned int addrlen;
+    struct sockaddr addr;
+};
+
+typedef int (*socket_function)(void *, curlsocktype, struct curl_sockaddr *);
 
 typedef struct fake_handle {
     char url[512];
@@ -19,6 +38,8 @@ typedef struct fake_handle {
     void *header_data;
     data_function body_function;
     void *body_data;
+    socket_function open_socket;
+    void *socket_data;
 } fake_handle;
 
 typedef struct curl_slist {
@@ -27,8 +48,8 @@ typedef struct curl_slist {
 } curl_slist;
 
 enum { OPTION_WRITEDATA = 10001, OPTION_URL = 10002, OPTION_HEADERDATA = 10029, OPTION_WRITEFUNCTION = 20011,
-       OPTION_HEADERFUNCTION = 20079 };
-enum { RECEIVE_ERROR = 56, UNKNOWN_INFO = 43 };
+       OPTION_HEADERFUNCTION = 20079, OPTION_OPENSOCKETDATA = 10163, OPTION_OPENSOCKETFUNCTION = 20163 };
+enum { COULD_NOT_CONNECT = 7, RECEIVE_ERROR = 56, UNKNOWN_INFO = 43 };
 
 int curl_global_init(long flags) {
     (void)flags;
@@ -53,6 +74,10 @@ int curl_easy_setopt(void *curl, int option, ...) {
         handle->body_function = va_arg(arguments, data_function);
     } else if (option == OPTION_WRITEDATA) {
         handle->body_data = va_arg(arguments, void *);
+    } else if (option == OPTION_OPENSOCKETFUNCTION) {
+        handle->open_socket = va_arg(arguments, socket_function);
+    } else if (option == OPTION_OPENSOCKETDATA) {
+        handle->socket_data = va_arg(arguments, void *);
     }
     va_end(arguments);
     return 0;
@@ -69,10 +94,41 @@ static int send_header(fake_handle *handle, const char *line) {
     return handle->header_function((char *)line, 1, length, handle->header_data) == length;
 }
 
+static int ends_with(const char *text, const char *ending) {
+    size_t length = strlen(text);
+    size_t ending_length = strlen(ending);
+    return length >= ending_length && strcmp(text + length - ending_length, ending) == 0;
+}
+
+/** Whether the caller's socket function gives a socket to `address`; one that set none gets libcurl's own. */
+static int connects_to(const fake_handle *handle, const char *address) {
+    struct curl_sockaddr resolved;
+    struct sockaddr_in named;
+    memset(&resolved, 0, sizeof resolved);
+    memset(&named, 0, sizeof named);
+    named.sin_family = AF_INET;
+    inet_pton(AF_INET, address, &named.sin_addr);
+    resolved.family = AF_INET;
+    resolved.socktype = SOCK_STREAM;
+    resolved.addrlen = sizeof named;
+    memcpy(&resolved.addr, &named, sizeof named);
+    if (handle->open_socket == NULL) {
+        return 1;
+    }
+    int opened = handle->open_socket(handle->socket_data, CURLSOCKTYPE_IPCXN, &resolved);
+    if (opened >= 0) {
+        close(opened);
+    }
+    return opened >= 0;
+}
+
 int curl_easy_perform(void *curl) {
     fake_handle *handle = curl;
-    size_t url_length = strlen(handle->url);
-    int refused = url_length >= 8 && strcmp(handle->url + url_length - 8, "/refused") == 0;
+    int refused = ends_with(handle->url, "/refused");
+    if ((ends_with(handle->url, "/resolved-elsewhere") && !connects_to(handle, "192.0.2.7")) ||
+        (ends_with(handle->url, "/resolved-here") && !connects_to(handle, "127.0.0.1"))) {
+        return COULD_NOT_CONNECT;
+    }
     char body[] = "nope!";
     int headers_taken = refused ? send_header(handle, "HTTP/2 401 \r\n") && send_header(handle, "content-length: 5\r\n")
                                 : send_header(handle, "HTTP/2 200 \r\n");

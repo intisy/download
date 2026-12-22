@@ -32,6 +32,19 @@ and TLS records (`network_test`). WinHTTP takes the proxy per request through `W
 - **libcurl before 7.42.1 sent custom headers to the proxy too**; `CURLOPT_HEADEROPT` is set to separate on every
   request.
 
+## What plain http to loopback would leak, and what stops it
+
+Measured 2026-12-22 on the same Windows 11 and Ubuntu 24.04.
+
+- **libcurl sends plain http to loopback through the environment's proxy**: with `http_proxy` set, a request to
+  `http://127.0.0.1` reached the proxy, headers included. `CURLOPT_PROXY` is set empty for one, which overrides every
+  proxy variable (`shipped_test`).
+- **WinHTTP answers `WWW-Authenticate: NTLM` from a loopback server with the Windows user's sign-in** and sends the
+  request again, unasked, under the strictest autologon policy too. `WINHTTP_DISABLE_AUTHENTICATION` is set on one, so it
+  answers with none (`system_proxy_test`).
+- **An older libcurl resolves `localhost`** as any name, which no version at hand does; a stand-in libcurl that
+  resolves it to 192.0.2.7 is given no socket (`transport_test`).
+
 ## Chunks arrive as they land
 
 WinHTTP's read loop asks `WinHttpQueryDataAvailable` and then reads only what is available, and libcurl's write

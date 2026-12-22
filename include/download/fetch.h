@@ -23,8 +23,9 @@ extern "C" {
 #define DOWNLOAD_PUBLISHED_FIX "check that the server still publishes this url"
 
 /**
- * One request. `url` is https only. `method` NULL is GET, otherwise 1 to 16 capital letters; a GET carries no body,
- * and a HEAD answer is taken without one. `body` with `body_length` and `content_type` are what a write sends.
+ * One request. `url` is https, or plain http to `localhost`, `127.0.0.1` or `[::1]` alone, which is sent straight there
+ * past any proxy the system or the environment names. `method` NULL is GET, otherwise 1 to 16 capital letters; a GET
+ * carries no body, and a HEAD answer is taken without one. `body` with `body_length` and `content_type` are what a write sends.
  * `header_lines`, NULL-terminated whole `Name: value` lines, are sent on every hop, so they may not carry
  * Authorization, Proxy-Authorization or Cookie. `authorization` is the whole value of an Authorization header.
  * `etag` and `last_modified` are validators a previous answer carried. `deadline_milliseconds` bounds the whole
@@ -159,7 +160,7 @@ typedef struct download_stream {
 void download_fetch_streamed(const download_request *request, const download_stream *stream,
                              download_answer *answer);
 
-/** Whether the test hook has allowed plain http; always 0 in the shipped library. */
+/** Whether the test hook has allowed plain http to every host; always 0 in the shipped library. */
 int download_plain_http_is_allowed(void);
 
 #ifdef __cplusplus

@@ -15,7 +15,7 @@ safe from any thread.
 the limits, the response header names it wants, an optional proxy with credentials, an optional cancellation token,
 and an optional hop check for redirects. Before anything is sent the library refuses:
 
-- a url that is not https (plain http exists only behind the test hook, compiled out of the shipped library), or that
+- a url that is neither https nor plain http to `localhost`, `127.0.0.1` or `[::1]` (see below), or that
   holds a blank, a control character, a backslash or credentials, or whose host is neither a name of letters, digits,
   hyphens and dots nor a literal address in its standard form. A byte past ASCII is refused, since WinHTTP (measured)
   and a libcurl built with IDN map fullwidth `ｌｏｃａｌｈｏｓｔ` or `１２７．０．０．１` onto loopback before they connect, so an
@@ -39,6 +39,19 @@ is is refused whether or not a proxy is named. That rule reads how a host is wri
 resolving to 127.0.0.1 is followed, so a remote server can still lead the client to a local service through one. Both
 stacks follow redirects by hand to hold these rules exactly, whatever the libcurl version. A HEAD request is answered
 without a body, whatever length its answer declares.
+
+## Plain http
+
+Plain http reaches this machine and nothing else: the hosts `localhost`, `127.0.0.1` and `[::1]`, compared as an
+origin's host is, so `LOCALHOST` and `[0:0:0:0:0:0:0:1]` count and `localhost.`, `x.localhost`, `127.0.0.2`, `0.0.0.0`
+and `[::ffff:127.0.0.1]` do not. Such a request is sent straight there: never through a proxy the system or the
+environment names, which would carry it off the machine in clear text, and never through a named one, which is refused.
+Over libcurl the address `localhost` resolved to is judged before a socket is opened, since an older libcurl asks
+the resolver; Windows resolves the name itself, which only its hosts file, an administrator's, can change. WinHTTP hands
+the server no sign-in of the Windows user. A redirect never leads from https to plain http, whatever the hosts, nor
+from plain http to a host outside those three. `download_may_request` (`origin.h`) answers whether a request may take a
+url, for a caller that keeps a list of them. The test hook lifts the host rule, and is compiled out of the shipped
+library.
 
 ## Origins
 
@@ -98,8 +111,8 @@ machine's loopback is refused unsent, however the address is spelled (localhost,
 `[0:0:0:0:0:0:0:1]`, `[::]`, `[::ffff:7f00:1]` and every other IPv6 form of loopback, unspecified or IPv4-mapped
 127/8), and so is a redirect to one, since WinHTTP goes to loopback directly whatever proxy it is given (see
 [platforms.md](platforms.md)). Which proxy a request uses is the caller's decision. With no proxy named the system's
-own applies: WinHTTP's settings, a PAC script's or WPAD's included, or libcurl's `HTTPS_PROXY` and `NO_PROXY`; a proxy
-the system or the environment names is held to the same tunnel rules.
+own applies: WinHTTP's settings, a PAC script's or WPAD's included, or libcurl's `HTTPS_PROXY` and `NO_PROXY`, but
+for plain http, which takes none; a proxy the system or the environment names is held to the same tunnel rules.
 
 ## The verified store
 

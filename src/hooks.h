@@ -37,10 +37,16 @@ void download_windows_close_at(int point);
 #include <wchar.h>
 
 /**
- * Stands in for the proxy the system's settings would name, for a request that names none: host_and_port, as WinHTTP
- * reads a named proxy; NULL restores the system's own.
+ * Makes WinHTTP seem to refuse the first `count` options that withhold the Windows user's sign-in, as an older Windows
+ * may refuse the first; 0 restores them.
  */
-void download_windows_use_system_proxy(const wchar_t *host_and_port);
+void download_windows_refuse_sign_in_options(int count);
+
+/**
+ * Stands in for the proxy the system's settings would name, for a request that names none: host_and_port, as WinHTTP
+ * reads a named proxy, and the bypass list beside it, NULL for none; host_and_port NULL restores the system's own.
+ */
+void download_windows_use_system_proxy(const wchar_t *host_and_port, const wchar_t *bypass);
 #else
 /** Forgets any loaded libcurl and makes the next fetch open library_name instead of the platform's own; NULL restores it. */
 void download_curl_use_library(const char *library_name);

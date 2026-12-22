@@ -77,6 +77,7 @@ struct http_fixture {
     unsigned served[HTTP_ROUTE_LIMITED_COUNT];
     int is_proxy;
     int ipv6;
+    struct in_addr address;
     http_proxy_mode mode;
     const char *expected;
     fixture_socket listener;
@@ -477,6 +478,9 @@ static void serve_proxy(http_fixture *fixture, fixture_socket connection, const 
                !header_equals(head, "Proxy-Authorization", fixture->expected)) {
         answer_text(connection, "HTTP/1.1 407 Fixture Wants Credentials\r\nProxy-Authenticate: Basic "
                                 "realm=\"fixture\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    } else if (fixture->mode == HTTP_PROXY_WANTS_SIGN_IN) {
+        answer_text(connection, "HTTP/1.1 407 Fixture Wants A Sign-in\r\nProxy-Authenticate: NTLM\r\n"
+                                "Proxy-Authenticate: Negotiate\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     } else if (fixture->mode == HTTP_PROXY_RELAYS || fixture->mode == HTTP_PROXY_CARRIES) {
         relay(fixture, connection, head);
     } else {
@@ -539,7 +543,7 @@ static int open_ipv4(http_fixture *fixture) {
     struct sockaddr_in address;
     memset(&address, 0, sizeof address);
     address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_addr = fixture->address;
     socklen_t size = sizeof address;
     if (bind(fixture->listener, (struct sockaddr *)&address, sizeof address) != 0 ||
         getsockname(fixture->listener, (struct sockaddr *)&address, &size) != 0) {
@@ -607,12 +611,26 @@ static http_fixture *start(http_fixture *fixture) {
 
 static http_fixture *new_fixture(void) {
     http_fixture *fixture = calloc(1, sizeof *fixture);
+    if (fixture != NULL) {
+        fixture->address.s_addr = htonl(INADDR_LOOPBACK);
+    }
     return fixture;
 }
 
 http_fixture *http_fixture_start(const http_route *routes, size_t count) {
     http_fixture *fixture = new_fixture();
     if (fixture == NULL) {
+        return NULL;
+    }
+    fixture->routes = routes;
+    fixture->route_count = count;
+    return start(fixture);
+}
+
+http_fixture *http_fixture_start_on(const char *address, const http_route *routes, size_t count) {
+    http_fixture *fixture = new_fixture();
+    if (fixture == NULL || inet_pton(AF_INET, address, &fixture->address) != 1) {
+        free(fixture);
         return NULL;
     }
     fixture->routes = routes;
@@ -656,7 +674,7 @@ static void wake_listener(const http_fixture *fixture) {
     memset(&address, 0, sizeof address);
     memset(&address6, 0, sizeof address6);
     address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_addr = fixture->address;
     address.sin_port = htons(fixture->port);
     address6.sin6_family = AF_INET6;
     address6.sin6_addr = in6addr_loopback;

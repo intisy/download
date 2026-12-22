@@ -137,15 +137,6 @@ static int disable_redirects(HINTERNET request) {
     return WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof policy) != 0;
 }
 
-/**
- * @implNote WinHTTP answers a server on this machine that asks for NTLM or Negotiate with the Windows user's own
- * sign-in, under the strictest autologon policy too (measured), which whatever listens on a loopback port could pass on.
- */
-static int withhold_windows_sign_in(HINTERNET request) {
-    DWORD disabled = WINHTTP_DISABLE_AUTHENTICATION;
-    return WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof disabled) != 0;
-}
-
 /** The method as UTF-16 in method, which holds the 16 capital letters a request may name and a terminator. */
 static void wide_method(const download_request *request, wchar_t *method, size_t capacity) {
     const char *narrow = download_request_method(request);
@@ -198,20 +189,37 @@ static int use_proxy(const download_request *request, HINTERNET handle) {
 
 #ifdef DOWNLOAD_TEST_HOOKS
 static const wchar_t *system_proxy_stand_in;
+static const wchar_t *system_bypass_stand_in;
 
-void download_windows_use_system_proxy(const wchar_t *host_and_port) {
+void download_windows_use_system_proxy(const wchar_t *host_and_port, const wchar_t *bypass) {
     system_proxy_stand_in = host_and_port;
+    system_bypass_stand_in = bypass;
+}
+
+static int refused_sign_in_options;
+
+void download_windows_refuse_sign_in_options(int count) {
+    refused_sign_in_options = count;
+}
+
+static int is_option_refused(int first_refusal) {
+    return refused_sign_in_options >= first_refusal;
 }
 
 static HINTERNET open_session(int direct) {
     if (!direct && system_proxy_stand_in != NULL) {
         return WinHttpOpen(L"download", WINHTTP_ACCESS_TYPE_NAMED_PROXY, system_proxy_stand_in,
-                           WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
+                           system_bypass_stand_in, WINHTTP_FLAG_ASYNC);
     }
     DWORD access = direct ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
     return WinHttpOpen(L"download", access, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
 }
 #else
+static int is_option_refused(int first_refusal) {
+    (void)first_refusal;
+    return 0;
+}
+
 /**
  * @implNote A session that is not direct takes the proxy the user's system settings name, a PAC script or WPAD
  * included (Windows 8.1 and later), which is what lets a machine behind a corporate proxy fetch.
@@ -323,7 +331,7 @@ static int keep_headers(transfer *state, const char *text) {
 
 static void refuse_error(transfer *state, DWORD error) {
     download_refuse(state->answer, DOWNLOAD_NETWORK_FIX, "%s could not be fetched: WinHTTP error %lu",
-                    state->request.url, (unsigned long)error);
+                    state->shown_url, (unsigned long)error);
     if (error == ERROR_WINHTTP_NAME_NOT_RESOLVED) {
         download_mark_host_unresolved(state->answer);
     }
@@ -638,7 +646,7 @@ static int came_over_tls(const hop *current) {
 static void refuse_tunnel(transfer *state, long status) {
     download_refuse(state->answer, "check that the proxy accepts a CONNECT tunnel to this host, and its credentials",
                     "the proxy %s refused the tunnel to %s with status %ld",
-                    state->request.proxy != NULL ? state->request.proxy : "the system names", state->request.url,
+                    state->request.proxy != NULL ? state->request.proxy : "the system names", state->shown_url,
                     status);
 }
 
@@ -687,6 +695,31 @@ static int is_direct(const download_request *request, const hop *current) {
     return request->proxy != NULL || download_url_is_plain_loopback(current->url);
 }
 
+static int set_sign_in_option(HINTERNET request, DWORD option, DWORD value, int first_refusal) {
+    return !is_option_refused(first_refusal) && WinHttpSetOption(request, option, &value, sizeof value);
+}
+
+/** Whether anything on the hop may ask WinHTTP to authenticate: the system's own proxy, or a named one given credentials. */
+static int may_authenticate(const download_request *request, const hop *current) {
+    return request->proxy != NULL ? request->proxy_user != NULL : !is_direct(request, current);
+}
+
+/**
+ * Keeps the Windows user's sign-in from every origin and every proxy a request names; the system's own proxy alone may
+ * be handed it. 0 when Windows takes neither option, so the request is not sent.
+ *
+ * @implNote Left to its default WinHTTP answers NTLM and Negotiate with that sign-in, unasked, for a server on this
+ * machine or on the system proxy's bypass list, and for any proxy. Its HIGH policy is no fallback: it does not hold for a
+ * server named by its address or as localhost, by Microsoft's documentation, so where the proxy-only policy is refused
+ * authentication is disabled whole, which leaves out a named proxy's Basic credentials too. A named proxy given those is
+ * answered with them alone, whatever it asks for (measured).
+ */
+static int withhold_windows_sign_in(HINTERNET request, int authenticates) {
+    return (authenticates && set_sign_in_option(request, WINHTTP_OPTION_AUTOLOGON_POLICY,
+                                          WINHTTP_AUTOLOGON_SECURITY_LEVEL_PROXY_ONLY, 1)) ||
+           set_sign_in_option(request, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_AUTHENTICATION, 2);
+}
+
 static int open_handles(const download_request *request, hop *current, winhttp_handles *handles) {
     wchar_t method[METHOD_CAPACITY];
     wide_method(request, method, METHOD_CAPACITY);
@@ -714,7 +747,7 @@ static int open_handles(const download_request *request, hop *current, winhttp_h
                                  WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_HANDLES,
                                  0) != WINHTTP_INVALID_STATUS_CALLBACK;
     return current->io.callback_set && disable_redirects(handles->request) &&
-           (!download_url_is_plain_loopback(current->url) || withhold_windows_sign_in(handles->request)) &&
+           withhold_windows_sign_in(handles->request, may_authenticate(request, current)) &&
            (request->proxy == NULL || use_proxy(request, handles->request));
 }
 
@@ -747,7 +780,9 @@ static void take_hop(transfer *state, hop *current) {
         if (split == SPLIT_OUT_OF_MEMORY) {
             download_out_of_memory(state->answer);
         } else {
-            download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s is not a usable url", current->url);
+            char shown[DOWNLOAD_DETAIL_SIZE];
+            download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s is not a usable url",
+                            download_show_url(current->url, shown));
         }
         return;
     }
@@ -768,7 +803,7 @@ static void take_hop(transfer *state, hop *current) {
 
 static void refuse_redirect(transfer *state) {
     download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s redirected to a url it may not follow",
-                    state->request.url);
+                    state->shown_url);
 }
 
 static void take_hops(transfer *state) {
@@ -799,7 +834,7 @@ static void take_hops(transfer *state) {
         }
     }
     download_release(current_url);
-    download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s redirected more than %d times", state->request.url,
+    download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s redirected more than %d times", state->shown_url,
                     DOWNLOAD_MAXIMUM_REDIRECTS);
 }
 

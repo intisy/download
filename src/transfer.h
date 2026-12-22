@@ -31,11 +31,12 @@ typedef struct transfer_consumer {
 } transfer_consumer;
 
 /**
- * One transfer: the request read to its full shape, the answer it fills, and the body's running hash and count.
+ * One transfer: the request read to its full shape, its url as a detail may tell it (download_show_url), the answer it fills, and the body's running hash and count.
  * The transports call into it as the answer arrives and settle it through transfer_settle_*.
  */
 typedef struct transfer {
     download_request request;
+    char shown_url[DOWNLOAD_DETAIL_SIZE];
     download_answer *answer;
     transfer_consumer consumer;
     download_sha256 hash;

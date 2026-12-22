@@ -47,8 +47,7 @@ origin's host is, so `LOCALHOST` and `[0:0:0:0:0:0:0:1]` count and `localhost.`,
 and `[::ffff:127.0.0.1]` do not. Such a request is sent straight there: never through a proxy the system or the
 environment names, which would carry it off the machine in clear text, and never through a named one, which is refused.
 Over libcurl the address `localhost` resolved to is judged before a socket is opened, since an older libcurl asks
-the resolver; Windows resolves the name itself, which only its hosts file, an administrator's, can change. WinHTTP hands
-the server no sign-in of the Windows user. A redirect never leads from https to plain http, whatever the hosts, nor
+the resolver; Windows resolves the name itself, which only its hosts file, an administrator's, can change. A redirect never leads from https to plain http, whatever the hosts, nor
 from plain http to a host outside those three. `download_may_request` (`origin.h`) answers whether a request may take a
 url, for a caller that keeps a list of them. The test hook lifts the host rule, and is compiled out of the shipped
 library.
@@ -113,6 +112,16 @@ machine's loopback is refused unsent, however the address is spelled (localhost,
 [platforms.md](platforms.md)). Which proxy a request uses is the caller's decision. With no proxy named the system's
 own applies: WinHTTP's settings, a PAC script's or WPAD's included, or libcurl's `HTTPS_PROXY` and `NO_PROXY`, but
 for plain http, which takes none; a proxy the system or the environment names is held to the same tunnel rules.
+
+**The Windows user's sign-in** is handed to no server, whatever its scheme, host or place on a bypass list, and to no
+proxy a request names, which gets the credentials given with it and nothing else: a proxy may come from any list. The
+proxy the system's own settings name may be handed it, since that is how a corporate proxy knows its users. How each
+Windows is held to that is in [platforms.md](platforms.md).
+
+## What a detail tells
+
+An answer's `detail` is written to logs, so it tells a url without its user part, query and fragment, where a key may
+sit; the path stays. Of a url the library does not take, only what surely follows a user part is told.
 
 ## The verified store
 

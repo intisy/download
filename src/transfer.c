@@ -2,6 +2,7 @@
 #include "memory_internal.h"
 #include "request.h"
 #include "text.h"
+#include "url.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -106,7 +107,8 @@ int transfer_start(transfer *state, const download_request *request, download_an
         return 0;
     }
     download_read_request(request, &state->request);
-    if (!download_request_is_usable(&state->request, answer)) {
+    download_show_url(state->request.url, state->shown_url);
+    if (!download_request_is_usable(&state->request, state->shown_url, answer)) {
         return 0;
     }
     if (!start_values(state)) {
@@ -273,7 +275,7 @@ void transfer_settle_cut(transfer *state, download_cut cut) {
     answer->declared = state->declared;
     if (cut == DOWNLOAD_CUT_SHORT) {
         snprintf(answer->detail, sizeof answer->detail, "%s ended after %llu of the %llu bytes it declared",
-                 state->request.url, (unsigned long long)state->bytes, (unsigned long long)state->declared);
+                 state->shown_url, (unsigned long long)state->bytes, (unsigned long long)state->declared);
         answer->fix = DOWNLOAD_NETWORK_FIX;
     }
 }
@@ -287,7 +289,7 @@ void transfer_settle_timed_out(transfer *state, download_cut cut) {
                             : cut == DOWNLOAD_CUT_CONNECT ? download_connect_milliseconds(&state->request)
                                                           : state->request.deadline_milliseconds;
     transfer_settle_cut(state, cut);
-    snprintf(answer->detail, sizeof answer->detail, "%s %s %u ms", state->request.url, what, milliseconds);
+    snprintf(answer->detail, sizeof answer->detail, "%s %s %u ms", state->shown_url, what, milliseconds);
     answer->fix = DOWNLOAD_NETWORK_FIX;
 }
 
@@ -297,7 +299,7 @@ static void settle_too_large(transfer *state) {
     answer->declared_known = state->declared_known;
     answer->declared = state->declared;
     snprintf(answer->detail, sizeof answer->detail, "%s served more than the %llu bytes the request allows",
-             state->request.url, (unsigned long long)state->request.byte_limit);
+             state->shown_url, (unsigned long long)state->request.byte_limit);
     answer->fix = DOWNLOAD_PUBLISHED_FIX;
 }
 
@@ -313,7 +315,7 @@ void transfer_settle_stopped(transfer *state) {
         break;
     case STOP_UNWRITABLE:
         answer->outcome = DOWNLOAD_UNWRITABLE;
-        snprintf(answer->detail, sizeof answer->detail, "the body of %s could not be written", state->request.url);
+        snprintf(answer->detail, sizeof answer->detail, "the body of %s could not be written", state->shown_url);
         answer->fix = "free space where the file is written, or name a writable destination";
         break;
     case STOP_OUT_OF_MEMORY:
@@ -321,7 +323,7 @@ void transfer_settle_stopped(transfer *state) {
         break;
     case STOP_CANCELLED:
         answer->outcome = DOWNLOAD_CANCELLED;
-        snprintf(answer->detail, sizeof answer->detail, "the transfer of %s was cancelled", state->request.url);
+        snprintf(answer->detail, sizeof answer->detail, "the transfer of %s was cancelled", state->shown_url);
         answer->fix = NULL;
         break;
     case STOP_IDLE:

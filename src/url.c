@@ -114,6 +114,28 @@ int download_origin_text(const char *url, char *text, size_t size) {
     return 1;
 }
 
+/** Where what stands after the scheme of a url the library does not take begins; its start when it names no scheme. */
+static size_t after_scheme(const char *url) {
+    size_t letters = strspn(url, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    return letters > 0 && strncmp(url + letters, "://", 3) == 0 ? letters + 3 : 0;
+}
+
+const char *download_show_url(const char *url, char *shown) {
+    download_origin origin;
+    if (url == NULL) {
+        url = "(no url)";
+    }
+    size_t scheme = 0;
+    const char *rest = url;
+    const char *user_end = strrchr(url, '@');
+    if (user_end != NULL && !download_url_origin(url, &origin)) {
+        scheme = after_scheme(url);
+        rest = url + strcspn(url, "?#") < user_end ? "..." : user_end + 1;
+    }
+    snprintf(shown, DOWNLOAD_DETAIL_SIZE, "%.*s%.*s", (int)scheme, url, (int)strcspn(rest, "?#"), rest);
+    return shown;
+}
+
 int download_url_is_loopback(const char *url) {
     download_origin origin;
     return download_url_origin(url, &origin) &&

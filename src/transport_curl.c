@@ -521,13 +521,13 @@ static void settle_failure(const curl_api *api, curl_handle *curl, transfer *sta
         download_refuse(state->answer, "check that the proxy accepts a CONNECT tunnel to this host, and its credentials",
                         "the proxy %s refused the tunnel to %s with status %ld",
                         state->request.proxy != NULL ? state->request.proxy : "the environment names",
-                        state->request.url, tunnel);
+                        state->shown_url, tunnel);
     } else if (code == CURLE_PARTIAL_FILE && state->declared_known) {
         transfer_settle_cut(state, DOWNLOAD_CUT_SHORT);
     } else if (code == CURLE_OPERATION_TIMEDOUT) {
         settle_timeout(state, started);
     } else {
-        download_refuse(state->answer, DOWNLOAD_NETWORK_FIX, "%s could not be fetched: %s", state->request.url,
+        download_refuse(state->answer, DOWNLOAD_NETWORK_FIX, "%s could not be fetched: %s", state->shown_url,
                         error_buffer[0] != 0 ? error_buffer : api->easy_strerror(code));
         if (code == CURLE_COULDNT_RESOLVE_HOST) {
             download_mark_host_unresolved(state->answer);
@@ -545,7 +545,7 @@ static char *redirect_target(const curl_api *api, curl_handle *curl, transfer *s
     const char *target = NULL;
     if (api->easy_getinfo(curl, CURLINFO_REDIRECT_URL, &target) != CURLE_OK || target == NULL) {
         download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s redirected to a url it may not follow",
-                        state->request.url);
+                        state->shown_url);
         return NULL;
     }
     char *copy = download_copy_text(target, strlen(target));
@@ -579,7 +579,7 @@ static hop_outcome perform_hop(const curl_api *api, hop *current, unsigned long 
     curl_handle *curl = api->easy_init();
     if (curl == NULL) {
         download_refuse(current->state->answer, DOWNLOAD_NETWORK_FIX, "libcurl could not start a transfer for %s",
-                        current->state->request.url);
+                        current->state->shown_url);
         return HOP_SETTLED;
     }
     char error_buffer[ERROR_BUFFER_SIZE] = "";
@@ -590,7 +590,7 @@ static hop_outcome perform_hop(const curl_api *api, hop *current, unsigned long 
         download_out_of_memory(current->state->answer);
     } else if (!configure(api, curl, current, headers, error_buffer, started)) {
         download_refuse(current->state->answer, OLD_LIBCURL_FIX, "libcurl refused the options for %s",
-                        current->state->request.url);
+                        current->state->shown_url);
     } else {
         current->last_activity = download_now_milliseconds();
         outcome = settle_hop(api, curl, current, api->easy_perform(curl), error_buffer, started, next);
@@ -608,7 +608,7 @@ static int is_supported(const curl_api *api, transfer *state) {
     }
     download_refuse(state->answer, OLD_LIBCURL_FIX, "libcurl %s is older than 7.54, so %s is not fetched with it",
                     version == NULL || version->version == NULL ? "of an unknown version" : version->version,
-                    state->request.url);
+                    state->shown_url);
     return 0;
 }
 
@@ -629,12 +629,12 @@ static void take_hops(const curl_api *api, transfer *state) {
         if (!follows) {
             download_release(current_url);
             download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s redirected to a url it may not follow",
-                            state->request.url);
+                            state->shown_url);
             return;
         }
     }
     download_release(current_url);
-    download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s redirected more than %d times", state->request.url,
+    download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s redirected more than %d times", state->shown_url,
                     DOWNLOAD_MAXIMUM_REDIRECTS);
 }
 
@@ -647,7 +647,7 @@ void download_transport_run(transfer *state) {
     }
     if (api == NULL) {
         download_refuse(state->answer, MISSING_LIBCURL_FIX, "libcurl could not be loaded, so %s cannot be fetched",
-                        state->request.url);
+                        state->shown_url);
         return;
     }
     if (is_supported(api, state)) {

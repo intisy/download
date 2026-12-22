@@ -24,11 +24,11 @@ static void a_system_proxy_refusing_the_tunnel_is_a_refusal_not_the_target_statu
     wchar_t name[64];
     _snwprintf(name, sizeof name / sizeof name[0], L"127.0.0.1:%u", (unsigned)http_fixture_port(proxy));
     name[sizeof name / sizeof name[0] - 1] = 0;
-    download_windows_use_system_proxy(name);
+    download_windows_use_system_proxy(name, NULL);
     download_request request = limited_request_for("https://tunnel-target.invalid/file", 5000, 16);
     download_answer answer = empty_answer();
     download_fetch_into_memory(&request, &answer);
-    download_windows_use_system_proxy(NULL);
+    download_windows_use_system_proxy(NULL, NULL);
     if (answer.outcome != DOWNLOAD_REFUSED || strstr(answer.detail, "refused the tunnel") == NULL) {
         fprintf(stderr, "a system proxy's refusal answered outcome %d status %ld: %s\n", (int)answer.outcome,
                 answer.status, answer.detail);
@@ -54,11 +54,11 @@ static void a_plain_http_request_never_goes_through_the_system_proxy(void) {
         _snwprintf(name, sizeof name / sizeof name[0], proxies[index], (unsigned)http_fixture_port(proxy));
         name[sizeof name / sizeof name[0] - 1] = 0;
         url_of(url, sizeof url, "localhost", http_fixture_port(server), "/file");
-        download_windows_use_system_proxy(name);
+        download_windows_use_system_proxy(name, NULL);
         download_request request = limited_request_for(url, 5000, 16);
         download_answer answer = empty_answer();
         download_fetch_into_memory(&request, &answer);
-        download_windows_use_system_proxy(NULL);
+        download_windows_use_system_proxy(NULL, NULL);
         CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.bytes == 5);
         CHECK(http_fixture_connections(proxy) == 0);
         download_answer_release(&answer);
@@ -67,6 +67,112 @@ static void a_plain_http_request_never_goes_through_the_system_proxy(void) {
         http_fixture_free(proxy);
         http_fixture_free(server);
     }
+}
+
+static void name_system_proxy(const http_fixture *proxy, wchar_t *name, size_t capacity) {
+    _snwprintf(name, capacity, L"127.0.0.1:%u", (unsigned)http_fixture_port(proxy));
+    name[capacity - 1] = 0;
+}
+
+/** Fetches `url` through `proxy`, named by the request or standing in for the system's; the proxy's log, freed. */
+static char *fetch_asked_to_sign_in(const char *url, int named, const char *user, download_outcome *outcome) {
+    http_fixture *proxy = http_fixture_start_proxy(HTTP_PROXY_WANTS_SIGN_IN, NULL);
+    wchar_t system_name[64];
+    char proxy_url[64];
+    name_system_proxy(proxy, system_name, sizeof system_name / sizeof system_name[0]);
+    snprintf(proxy_url, sizeof proxy_url, "http://127.0.0.1:%u", (unsigned)http_fixture_port(proxy));
+    download_request request = limited_request_for(url, 10000, 16);
+    request.proxy = named ? proxy_url : NULL;
+    request.proxy_user = user;
+    request.proxy_password = user;
+    download_windows_use_system_proxy(named ? NULL : system_name, NULL);
+    download_answer answer = empty_answer();
+    download_fetch_into_memory(&request, &answer);
+    download_windows_use_system_proxy(NULL, NULL);
+    *outcome = answer.outcome;
+    download_answer_release(&answer);
+    char *log = http_fixture_stop(proxy);
+    http_fixture_free(proxy);
+    return log;
+}
+
+static void expect_sign_in(const char *what, char *log, int expected) {
+    int signed_in = log != NULL && strstr(log, "uthorization:") != NULL;
+    if (log == NULL || signed_in != expected) {
+        fprintf(stderr, "%s should %sbe handed the Windows sign-in: %s\n", what, expected ? "" : "not ",
+                log == NULL ? "(no log)" : log);
+        check_failures++;
+    }
+    free(log);
+}
+
+#define TUNNELLED_URL "https://tunnel-target.invalid/file"
+
+/** The system's own proxy may sign the Windows user in, as a corporate one asks; one a request names never does. */
+static void only_the_systems_own_proxy_is_handed_the_windows_sign_in(void) {
+    download_outcome outcome;
+    expect_sign_in("a proxy the request names", fetch_asked_to_sign_in(TUNNELLED_URL, 1, NULL, &outcome), 0);
+    CHECK(outcome == DOWNLOAD_REFUSED);
+    expect_sign_in("the system's own proxy", fetch_asked_to_sign_in(TUNNELLED_URL, 0, NULL, &outcome), 1);
+}
+
+static void a_named_proxy_given_credentials_is_handed_those_alone(void) {
+    download_outcome outcome;
+    char *log = fetch_asked_to_sign_in(TUNNELLED_URL, 1, "user", &outcome);
+    CHECK(outcome == DOWNLOAD_REFUSED);
+    CHECK(log != NULL && strstr(log, "Proxy-Authorization: Basic ") != NULL && strstr(log, "NTLM") == NULL &&
+          strstr(log, "Negotiate") == NULL);
+    free(log);
+}
+
+/**
+ * An origin on the bypass list of the system's proxy counts to WinHTTP as the intranet, which it signs in to unasked.
+ * The plain http hook stands in for TLS, on a loopback address no rule names.
+ */
+static char *fetch_origin_past_the_system_proxy(download_outcome *outcome) {
+    static const http_route route = {"/file", 401, "WWW-Authenticate: NTLM\r\nWWW-Authenticate: Negotiate\r\n", "no", 2,
+                                     HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL};
+    http_fixture *server = http_fixture_start_on("127.0.0.2", &route, 1);
+    CHECK(server != NULL);
+    if (server == NULL) {
+        return NULL;
+    }
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.2", http_fixture_port(server), "/file");
+    download_request request = limited_request_for(url, 5000, 16);
+    download_answer answer = empty_answer();
+    download_allow_plain_http(1);
+    download_windows_use_system_proxy(L"127.0.0.1:9", L"127.0.0.2");
+    download_fetch_into_memory(&request, &answer);
+    download_windows_use_system_proxy(NULL, NULL);
+    download_allow_plain_http(0);
+    *outcome = answer.outcome;
+    download_answer_release(&answer);
+    char *log = http_fixture_stop(server);
+    http_fixture_free(server);
+    return log;
+}
+
+static void an_origin_past_the_system_proxy_is_never_handed_the_windows_sign_in(void) {
+    download_outcome outcome;
+    expect_sign_in("an origin", fetch_origin_past_the_system_proxy(&outcome), 0);
+    CHECK(outcome == DOWNLOAD_STATUS);
+}
+
+/** Where Windows does not take the policy that signs in to a proxy alone, nothing is signed in to at all. */
+static void a_windows_without_the_proxy_only_policy_signs_in_to_nothing(void) {
+    download_outcome outcome;
+    download_windows_refuse_sign_in_options(1);
+    expect_sign_in("an origin on an older Windows", fetch_origin_past_the_system_proxy(&outcome), 0);
+    CHECK(outcome == DOWNLOAD_STATUS);
+    download_windows_refuse_sign_in_options(1);
+    expect_sign_in("the system's proxy on an older Windows", fetch_asked_to_sign_in(TUNNELLED_URL, 0, NULL, &outcome), 0);
+    CHECK(outcome == DOWNLOAD_REFUSED);
+    download_windows_refuse_sign_in_options(2);
+    char *log = fetch_origin_past_the_system_proxy(&outcome);
+    CHECK(outcome == DOWNLOAD_REFUSED && log != NULL && log[0] == '\0');
+    free(log);
+    download_windows_refuse_sign_in_options(0);
 }
 
 /** A server asking for NTLM is answered no sign-in of the Windows user, which a local listener could pass on. */
@@ -93,6 +199,10 @@ static void a_plain_http_server_is_never_handed_the_windows_sign_in(void) {
 int main(void) {
     a_plain_http_request_never_goes_through_the_system_proxy();
     a_plain_http_server_is_never_handed_the_windows_sign_in();
+    only_the_systems_own_proxy_is_handed_the_windows_sign_in();
+    a_named_proxy_given_credentials_is_handed_those_alone();
+    an_origin_past_the_system_proxy_is_never_handed_the_windows_sign_in();
+    a_windows_without_the_proxy_only_policy_signs_in_to_nothing();
     a_system_proxy_refusing_the_tunnel_is_a_refusal_not_the_target_status();
     return check_summary("system_proxy_test");
 }

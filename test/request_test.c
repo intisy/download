@@ -162,6 +162,27 @@ static void a_redirect_never_leaves_https_for_plain_http(void) {
     CHECK(!download_may_follow(&direct, NULL, "http://localhost/"));
 }
 
+static void expect_shown(const char *url, const char *expected) {
+    char shown[DOWNLOAD_DETAIL_SIZE];
+    check_text(download_show_url(url, shown), expected, url);
+}
+
+/** A key may sit in a url's user part, query or fragment, and a detail is written to logs. */
+static void a_url_is_shown_without_its_user_part_query_or_fragment(void) {
+    expect_shown("https://example.org:8443/a/b?key=SECRET#SECRET", "https://example.org:8443/a/b");
+    expect_shown("https://example.org/@scope/name#SECRET", "https://example.org/@scope/name");
+    expect_shown("https://user:SECRET@example.org/a?key=SECRET", "https://example.org/a");
+    expect_shown("https://user:SEC?RET@example.org/a", "https://...");
+    expect_shown("https://example.org:0/?mail=a@SECRET", "https://...");
+    expect_shown("https://user:SEC/RET@example.org/a", "https://example.org/a");
+    expect_shown("https:\\\\user:SECRET@example.org/a", "example.org/a");
+    expect_shown("user:SECRET@example.org?SECRET", "example.org");
+    expect_shown("ftp://user:SECRET@example.org/a", "ftp://example.org/a");
+    expect_shown("not a url", "not a url");
+    expect_shown("", "");
+    expect_shown(NULL, "(no url)");
+}
+
 static void a_proxy_host_is_a_name_or_an_address(void) {
     char host[DOWNLOAD_HOST_LIMIT];
     unsigned port = 0;
@@ -189,6 +210,7 @@ int main(void) {
     a_redirect_follows_only_where_the_request_may_go();
     plain_http_is_requested_of_three_loopback_hosts_alone();
     a_redirect_never_leaves_https_for_plain_http();
+    a_url_is_shown_without_its_user_part_query_or_fragment();
     a_proxy_host_is_a_name_or_an_address();
     return check_summary("request_test");
 }

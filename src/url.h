@@ -30,6 +30,14 @@ int download_url_is_loopback(const char *url);
 int download_url_is_plain_loopback(const char *url);
 
 /**
+ * Writes url into shown, of DOWNLOAD_DETAIL_SIZE bytes, as a detail may tell it, and answers shown: without its user
+ * part, query and fragment, where a key may sit; `(no url)` for NULL. Of a url the library does not take, everything
+ * between its scheme and its last `@` is left out, and everything after the scheme when that `@` may sit in a query,
+ * since where the user part ends cannot be known.
+ */
+const char *download_show_url(const char *url, char *shown);
+
+/**
  * Whether request may take url, as its first (from NULL) or after a redirect from `from`: one download_may_request
  * allows, and after a redirect one the request's hop check, when it has one, allows too. A loopback url is never taken
  * through a named proxy, which WinHTTP would go around, and never after a redirect from a host that is not loopback; a

@@ -165,40 +165,41 @@ static int are_deadlines_usable(const download_request *request) {
            request->connect_milliseconds <= largest;
 }
 
-static void refuse_url(const download_request *request, download_answer *answer) {
+static void refuse_url(const download_request *request, const char *shown_url, download_answer *answer) {
     const char *fix = "name the file by an https url with a host name or address and no blank, control character or "
                       "credentials, and no loopback host through a proxy; plain http reaches localhost, 127.0.0.1 and "
                       "[::1] alone";
-    const char *url = request->url == NULL ? "(no url)" : request->url;
     if (request->proxy != NULL) {
-        download_refuse(answer, fix, "%s is not a url a request through the proxy %s may reach", url, request->proxy);
+        char proxy[DOWNLOAD_DETAIL_SIZE];
+        download_refuse(answer, fix, "%s is not a url a request through the proxy %s may reach", shown_url,
+                        download_show_url(request->proxy, proxy));
     } else {
-        download_refuse(answer, fix, "%s is not a usable https url", url);
+        download_refuse(answer, fix, "%s is not a usable url", shown_url);
     }
 }
 
-int download_request_is_usable(const download_request *request, download_answer *answer) {
+int download_request_is_usable(const download_request *request, const char *shown_url, download_answer *answer) {
     if (request->url == NULL || !download_may_follow(request, NULL, request->url)) {
-        refuse_url(request, answer);
+        refuse_url(request, shown_url, answer);
         return 0;
     }
     if (!is_usable_body(request) || !are_headers(request)) {
         download_refuse(answer,
                         "name the method in capital letters, give a write its body, every header on one line, and "
                         "a credential in authorization or secret_header_lines",
-                        "the request for %s has an unusable method, body or header", request->url);
+                        "the request for %s has an unusable method, body or header", shown_url);
         return 0;
     }
     if (!are_deadlines_usable(request)) {
         download_refuse(answer, "set a deadline, an idle deadline or both, each at most INT_MAX milliseconds",
-                        "the request for %s sets no usable deadline, so it could wait for ever", request->url);
+                        "the request for %s sets no usable deadline, so it could wait for ever", shown_url);
         return 0;
     }
     if (!is_usable_proxy(request)) {
         download_refuse(answer,
                         "name the proxy as http://host:port, its host a name or an address, with a user and password "
                         "both or neither, for an https url whose host is not this machine's loopback",
-                        "the proxy the request for %s names is not usable", request->url);
+                        "the proxy the request for %s names is not usable", shown_url);
         return 0;
     }
     return 1;

@@ -126,6 +126,36 @@ static void a_plain_http_redirect_stays_on_the_loopback_hosts(void) {
     expect_log(target, "the redirect's target", "GET /file ", 1);
 }
 
+static void expect_no_secret(const char *url, const char *proxy, download_outcome outcome) {
+    download_request request = limited_request_for(url, 5000, 2);
+    download_answer answer = empty_answer();
+    request.proxy = proxy;
+    download_fetch_into_memory(&request, &answer);
+    if (answer.outcome != outcome || answer.detail[0] == 0 || strstr(answer.detail, "SECRET") != NULL) {
+        fprintf(stderr, "%s answered outcome %d telling: %s\n", url, (int)answer.outcome, answer.detail);
+        check_failures++;
+    }
+    download_answer_release(&answer);
+}
+
+static void no_detail_tells_a_urls_user_part_query_or_fragment(void) {
+    http_route away = redirect_to("/away?key=SECRET", "Location: http://user:SECRET@127.0.0.1/?key=SECRET\r\n");
+    http_route large = file_route;
+    large.path = "/file?key=SECRET";
+    http_route routes[] = {away, large};
+    http_fixture *server = http_fixture_start(routes, 2);
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", http_fixture_port(server), "/away?key=SECRET");
+    expect_no_secret(url, NULL, DOWNLOAD_REFUSED);
+    url_of(url, sizeof url, "127.0.0.1", http_fixture_port(server), "/file?key=SECRET");
+    expect_no_secret(url, NULL, DOWNLOAD_TOO_LARGE);
+    free(http_fixture_stop(server));
+    http_fixture_free(server);
+    expect_no_secret("http://user:SECRET@127.0.0.1/", NULL, DOWNLOAD_REFUSED);
+    expect_no_secret("https://user:SECRET@127.0.0.1/", "http://user:SECRET@127.0.0.1:1", DOWNLOAD_REFUSED);
+    expect_no_secret("https://127.0.0.1:0/?key=SECRET", NULL, DOWNLOAD_REFUSED);
+}
+
 #if !defined(_WIN32)
 static void name_the_proxy(const char *value) {
     static const char *const names[] = {"http_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY"};
@@ -159,6 +189,7 @@ int main(void) {
     plain_http_reaches_the_three_loopback_hosts();
     loopback_written_any_other_way_is_refused_unsent();
     a_plain_http_redirect_stays_on_the_loopback_hosts();
+    no_detail_tells_a_urls_user_part_query_or_fragment();
 #if !defined(_WIN32)
     plain_http_never_goes_through_the_environments_proxy();
 #endif

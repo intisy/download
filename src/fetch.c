@@ -22,7 +22,7 @@ void download_run(const download_request *request, download_answer *answer, cons
     if (download_cancel_claim(state.request.cancel) == CANCEL_BUSY) {
         download_refuse(answer, "give each transfer a token of its own",
                         "the token the request for %s names is already in use by another transfer",
-                        state.request.url);
+                        state.shown_url);
     } else {
         run_claimed(&state);
         download_cancel_unclaim(state.request.cancel);
@@ -93,7 +93,7 @@ void download_fetch_into_memory(const download_request *request, download_answer
         transfer state;
         if (transfer_start(&state, request, answer, &consumer)) {
             download_refuse(answer, "set a byte limit the memory can hold for a whole fetch",
-                            "the request for %s sets no byte limit a whole fetch can hold", request->url);
+                            "the request for %s sets no byte limit a whole fetch can hold", state.shown_url);
         }
         return;
     }
@@ -142,7 +142,7 @@ void download_fetch_streamed(const download_request *request, const download_str
         transfer state;
         if (transfer_start(&state, request, answer, &consumer)) {
             download_refuse(answer, "send a stream whose size covers its first shape",
-                            "the stream for %s is smaller than its first shape", request->url);
+                            "the stream for %s is smaller than its first shape", state.shown_url);
         }
         return;
     }

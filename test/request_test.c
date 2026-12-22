@@ -193,6 +193,49 @@ static int allow_every_hop(void *context, const char *url) {
     return 1;
 }
 
+/** Every spelling, by any scheme, of the addresses a cloud machine reads its own credentials from. */
+static const char *const metadata_urls[] = {
+    "http://169.254.169.254/latest/meta-data/", "http://169.254.169.254:80", "HTTP://169.254.169.254:8080/",
+    "https://169.254.169.254/", "http://169.254.170.2/v2/credentials", "https://169.254.170.2/",
+    "http://[fd00:ec2::254]/", "http://[FD00:0EC2:0:0:0:0:0:254]:80/", "https://[fd00:ec2::254]/",
+    "http://[fd20:ce::254]/", "http://[fd20:00ce::0.0.2.84]/", "https://[fd20:ce::254]/",
+    "https://[::ffff:169.254.169.254]/", "https://[::ffff:a9fe:aa02]/"};
+
+static const char *const beside_metadata_urls[] = {
+    "http://169.254.169.253/", "http://169.254.169.255/", "http://169.254.170.1/", "http://169.254.170.3/",
+    "http://169.254.7.7/", "http://[fd00:ec2::253]/", "http://[fd00:ec2:0:0:1::254]/", "http://[fd20:ce::255]/",
+    "http://[fd20:cf::254]/", "http://[fe80::a9fe:a9fe]/"};
+
+static void a_metadata_address_is_reached_by_nobody(void) {
+    download_request request = request_for("http://192.168.1.5/", 5000);
+    request.user_listed = 1;
+    request.hop_check = allow_every_hop;
+    for (size_t index = 0; index < sizeof metadata_urls / sizeof metadata_urls[0]; index++) {
+        const char *url = metadata_urls[index];
+        download_answer answer = {0};
+        CHECK(download_is_metadata_url(url));
+        expect_in_clear(url, 0);
+        expect_requestable(url, 0);
+        CHECK(!download_may_follow(&request, NULL, url));
+        CHECK(!download_may_follow(&request, "http://192.168.1.5/", url));
+        request.url = url;
+        CHECK(!download_request_is_usable(&request, url, &answer));
+        CHECK(strstr(answer.detail, "credentials") != NULL && strstr(answer.fix, "169.254") == NULL);
+        request.url = "http://192.168.1.5/";
+        download_answer_release(&answer);
+    }
+    for (size_t index = 0; index < sizeof beside_metadata_urls / sizeof beside_metadata_urls[0]; index++) {
+        CHECK(!download_is_metadata_url(beside_metadata_urls[index]));
+        CHECK(download_may_follow(&request, NULL, beside_metadata_urls[index]));
+    }
+    CHECK(!download_is_metadata_url(NULL) && !download_is_metadata_url("http://metadata.example/"));
+    request.url = "https://example.org/";
+    request.proxy = "http://169.254.169.254:80";
+    download_answer answer = {0};
+    CHECK(!download_request_is_usable(&request, request.url, &answer));
+    download_answer_release(&answer);
+}
+
 static void the_private_network_is_reached_in_clear_only_when_the_user_listed_it(void) {
     download_request request = request_for("http://192.168.1.5/", 5000);
     for (size_t index = 0; index < sizeof private_urls / sizeof private_urls[0]; index++) {
@@ -313,6 +356,7 @@ int main(void) {
     plain_http_is_requested_of_three_loopback_hosts_alone();
     plain_http_to_the_private_network_is_an_address_there();
     the_private_network_is_reached_in_clear_only_when_the_user_listed_it();
+    a_metadata_address_is_reached_by_nobody();
     a_redirect_to_the_private_network_needs_the_callers_word();
     a_direct_connection_goes_to_the_address_the_url_writes();
     a_redirect_never_leaves_https_for_plain_http();

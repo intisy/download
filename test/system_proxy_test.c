@@ -129,7 +129,7 @@ static void a_named_proxy_given_credentials_is_handed_those_alone(void) {
  * An origin on the bypass list of the system's proxy counts to WinHTTP as the intranet, which it signs in to unasked.
  * The plain http hook stands in for TLS, on a loopback address no rule names.
  */
-static char *fetch_origin_past_the_system_proxy(download_outcome *outcome) {
+static char *fetch_origin_past_the_system_proxy(download_outcome *outcome, char *detail) {
     static const http_route route = {"/file", 401, "WWW-Authenticate: NTLM\r\nWWW-Authenticate: Negotiate\r\n", "no", 2,
                                      HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL};
     http_fixture *server = http_fixture_start_on("127.0.0.2", &route, 1);
@@ -147,6 +147,9 @@ static char *fetch_origin_past_the_system_proxy(download_outcome *outcome) {
     download_windows_use_system_proxy(NULL, NULL);
     download_allow_plain_http(0);
     *outcome = answer.outcome;
+    if (detail != NULL) {
+        snprintf(detail, DOWNLOAD_DETAIL_SIZE, "%s", answer.detail);
+    }
     download_answer_release(&answer);
     char *log = http_fixture_stop(server);
     http_fixture_free(server);
@@ -155,7 +158,7 @@ static char *fetch_origin_past_the_system_proxy(download_outcome *outcome) {
 
 static void an_origin_past_the_system_proxy_is_never_handed_the_windows_sign_in(void) {
     download_outcome outcome;
-    expect_sign_in("an origin", fetch_origin_past_the_system_proxy(&outcome), 0);
+    expect_sign_in("an origin", fetch_origin_past_the_system_proxy(&outcome, NULL), 0);
     CHECK(outcome == DOWNLOAD_STATUS);
 }
 
@@ -163,14 +166,16 @@ static void an_origin_past_the_system_proxy_is_never_handed_the_windows_sign_in(
 static void a_windows_without_the_proxy_only_policy_signs_in_to_nothing(void) {
     download_outcome outcome;
     download_windows_refuse_sign_in_options(1);
-    expect_sign_in("an origin on an older Windows", fetch_origin_past_the_system_proxy(&outcome), 0);
+    expect_sign_in("an origin on an older Windows", fetch_origin_past_the_system_proxy(&outcome, NULL), 0);
     CHECK(outcome == DOWNLOAD_STATUS);
     download_windows_refuse_sign_in_options(1);
     expect_sign_in("the system's proxy on an older Windows", fetch_asked_to_sign_in(TUNNELLED_URL, 0, NULL, &outcome), 0);
     CHECK(outcome == DOWNLOAD_REFUSED);
     download_windows_refuse_sign_in_options(2);
-    char *log = fetch_origin_past_the_system_proxy(&outcome);
+    char detail[DOWNLOAD_DETAIL_SIZE] = "";
+    char *log = fetch_origin_past_the_system_proxy(&outcome, detail);
     CHECK(outcome == DOWNLOAD_REFUSED && log != NULL && log[0] == '\0');
+    CHECK(strstr(detail, "was not sent") != NULL && strstr(detail, "sign-in") != NULL && strstr(detail, "error 0") == NULL);
     free(log);
     download_windows_refuse_sign_in_options(0);
 }

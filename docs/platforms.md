@@ -55,7 +55,7 @@ the system proxy's bypass list, and for any proxy, named or the system's.
 | through a named proxy given none, and plain http | `WINHTTP_DISABLE_AUTHENTICATION` | nobody |
 | any, where Windows refuses the policy | `WINHTTP_DISABLE_AUTHENTICATION` | nobody |
 
-Where Windows takes neither, the request is refused unsent. The last row costs a sign-in to a corporate proxy, and a named
+Where Windows takes neither, the request is refused unsent, saying so. The last row costs a sign-in to a corporate proxy, and a named
 proxy's Basic credentials, which WinHTTP then leaves out: such a proxy refuses the tunnel with 407.
 
 **Which Windows takes `PROXY_ONLY` Microsoft does not document.** Its

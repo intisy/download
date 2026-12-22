@@ -162,9 +162,35 @@ static int is_named_loopback(const download_origin *origin) {
     }
 }
 
+/** An IPv4-mapped form counts too, since https takes one. */
+static int is_metadata_address(const host_address *address) {
+    static const unsigned char ipv4[][4] = {{169, 254, 169, 254}, {169, 254, 170, 2}};
+    static const unsigned char ipv6[][16] = {{0xfd, 0, 0x0e, 0xc2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x54},
+                                             {0xfd, 0x20, 0, 0xce, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x54}};
+    static const unsigned char mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+    int is_ipv4 = address->kind == HOST_IPV4;
+    int is_mapped = address->kind == HOST_IPV6 && memcmp(address->bytes, mapped, sizeof mapped) == 0;
+    const unsigned char *four = is_mapped ? address->bytes + sizeof mapped : address->bytes;
+    for (size_t index = 0; index < sizeof ipv4 / sizeof ipv4[0]; index++) {
+        if (((is_ipv4 || is_mapped) && memcmp(four, ipv4[index], sizeof ipv4[index]) == 0) ||
+            (address->kind == HOST_IPV6 && memcmp(address->bytes, ipv6[index], sizeof ipv6[index]) == 0)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int download_is_metadata_url(const char *url) {
+    download_origin origin;
+    return download_url_origin(url, &origin) && is_metadata_address(&origin.address);
+}
+
 /** An address of the private network, link-local ones included, in its own form alone: no IPv4 one inside an IPv6 one. */
 static int is_private_address(const host_address *address) {
     const unsigned char *bytes = address->bytes;
+    if (is_metadata_address(address)) {
+        return 0;
+    }
     if (address->kind == HOST_IPV4) {
         return bytes[0] == 10 || (bytes[0] == 172 && (bytes[1] & 0xf0) == 16) || (bytes[0] == 192 && bytes[1] == 168) ||
                (bytes[0] == 169 && bytes[1] == 254);
@@ -197,7 +223,7 @@ int download_is_address_of(const char *url, const host_address *connected) {
 
 int download_may_request(const char *url) {
     download_origin origin;
-    return download_url_origin(url, &origin) &&
+    return download_url_origin(url, &origin) && !is_metadata_address(&origin.address) &&
            (!is_plain_http(&origin) || is_named_loopback(&origin) || download_plain_http_is_allowed());
 }
 

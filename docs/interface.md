@@ -51,6 +51,10 @@ Plain http reaches two places and nothing on the internet:
   address. A name such as `nas.local` stays https only, since it can resolve to any machine, and so does an IPv4 address
   inside an IPv6 one. An IPv6 zone is no part of a host the library reads.
 
+**Four addresses are refused by any scheme, listed or not, as a proxy too**: 169.254.169.254, 169.254.170.2,
+`fd00:ec2::254` and `fd20:ce::254`, where a cloud machine hands its own credentials to whoever asks
+(`download_is_metadata_url`). Every other link-local address stays, since a directly cabled device has one.
+
 **Everything sent to a private address, a key included, can be read by other devices in that network.**
 `download_travels_in_clear` (`origin.h`) answers whether a url is one, for whoever shows it to the user.
 

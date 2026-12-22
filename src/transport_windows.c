@@ -20,10 +20,15 @@
 #define BODY_LIMIT 0x7FFFFFFFu
 #define PROXY_NAME_LIMIT (DOWNLOAD_HOST_LIMIT + 8)
 
+#define SIGN_IN_FIX                                                                                               \
+    "update Windows: this one can neither keep its user's sign-in to the system's own proxy nor send none at all"
+
+/** One request's handles; `sign_in_unkept` is set when Windows takes no option that keeps its user's sign-in. */
 typedef struct winhttp_handles {
     HINTERNET session;
     HINTERNET connection;
     HINTERNET request;
+    int sign_in_unkept;
 } winhttp_handles;
 
 typedef struct url_parts {
@@ -746,9 +751,11 @@ static int open_handles(const download_request *request, hop *current, winhttp_h
         WinHttpSetStatusCallback(handles->request, on_status,
                                  WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_HANDLES,
                                  0) != WINHTTP_INVALID_STATUS_CALLBACK;
-    return current->io.callback_set && disable_redirects(handles->request) &&
-           withhold_windows_sign_in(handles->request, may_authenticate(request, current)) &&
-           (request->proxy == NULL || use_proxy(request, handles->request));
+    if (!current->io.callback_set || !disable_redirects(handles->request)) {
+        return 0;
+    }
+    handles->sign_in_unkept = !withhold_windows_sign_in(handles->request, may_authenticate(request, current));
+    return !handles->sign_in_unkept && (request->proxy == NULL || use_proxy(request, handles->request));
 }
 
 /** Closes the hop's handles, waiting for the request handle's last callback before anything it touches goes. */
@@ -764,6 +771,16 @@ static void close_handles(winhttp_handles *handles, hop_io *io) {
     }
     if (handles->session != NULL) {
         WinHttpCloseHandle(handles->session);
+    }
+}
+
+static void refuse_unopened(transfer *state, const winhttp_handles *handles, DWORD error) {
+    if (handles->sign_in_unkept) {
+        download_refuse(state->answer, SIGN_IN_FIX,
+                        "%s was not sent: Windows refused every option that keeps its user's sign-in from the server",
+                        state->shown_url);
+    } else {
+        refuse_error(state, error);
     }
 }
 
@@ -792,7 +809,7 @@ static void take_hop(transfer *state, hop *current) {
     if (!start_io(&current->io)) {
         download_out_of_memory(state->answer);
     } else if (!open_handles(&state->request, current, &handles)) {
-        refuse_error(state, GetLastError());
+        refuse_unopened(state, &handles, GetLastError());
     } else {
         exchange(state, current);
     }

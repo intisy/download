@@ -155,6 +155,7 @@ static int is_usable_proxy(const download_request *request) {
     int credentials_whole = (request->proxy_user == NULL) == (request->proxy_password == NULL) &&
                             (request->proxy_user == NULL || strchr(request->proxy_user, ':') == NULL);
     return download_split_proxy(request->proxy, host, sizeof host, &port) && credentials_whole &&
+           !download_is_metadata_url(request->proxy) &&
            download_may_follow(request, NULL, request->url);
 }
 
@@ -163,6 +164,15 @@ static int are_deadlines_usable(const download_request *request) {
     return (request->deadline_milliseconds != 0 || request->idle_milliseconds != 0) &&
            request->deadline_milliseconds <= largest && request->idle_milliseconds <= largest &&
            request->connect_milliseconds <= largest;
+}
+
+static int refuse_metadata(const char *url, const char *shown_url, download_answer *answer) {
+    if (!download_is_metadata_url(url)) {
+        return 0;
+    }
+    download_refuse(answer, "name the server itself: no request goes to this address, listed or not",
+                    "%s is where a cloud machine hands out its own credentials", shown_url);
+    return 1;
 }
 
 static void refuse_url(const download_request *request, const char *shown_url, download_answer *answer) {
@@ -180,6 +190,9 @@ static void refuse_url(const download_request *request, const char *shown_url, d
 }
 
 int download_request_is_usable(const download_request *request, const char *shown_url, download_answer *answer) {
+    if (refuse_metadata(request->url, shown_url, answer)) {
+        return 0;
+    }
     if (request->url == NULL || !download_may_follow(request, NULL, request->url)) {
         refuse_url(request, shown_url, answer);
         return 0;

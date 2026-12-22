@@ -133,7 +133,10 @@ const char *download_show_url(const char *url, char *shown) {
         scheme = after_scheme(url);
         rest = url + strcspn(url, "?#") < user_end ? "..." : user_end + 1;
     }
-    snprintf(shown, DOWNLOAD_DETAIL_SIZE, "%.*s%.*s", (int)scheme, url, (int)strcspn(rest, "?#"), rest);
+    int length = snprintf(shown, DOWNLOAD_SHOWN_URL_SIZE, "%.*s%.*s", (int)scheme, url, (int)strcspn(rest, "?#"), rest);
+    if (length >= DOWNLOAD_SHOWN_URL_SIZE) {
+        memcpy(shown + DOWNLOAD_SHOWN_URL_SIZE - sizeof "...", "...", sizeof "...");
+    }
     return shown;
 }
 

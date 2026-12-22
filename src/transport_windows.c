@@ -797,7 +797,7 @@ static void take_hop(transfer *state, hop *current) {
         if (split == SPLIT_OUT_OF_MEMORY) {
             download_out_of_memory(state->answer);
         } else {
-            char shown[DOWNLOAD_DETAIL_SIZE];
+            char shown[DOWNLOAD_SHOWN_URL_SIZE];
             download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s is not a usable url",
                             download_show_url(current->url, shown));
         }

@@ -295,6 +295,28 @@ static void a_direct_connection_goes_to_the_address_the_url_writes(void) {
     }
 }
 
+/** However long the url is, a detail still says what went wrong with it. */
+static void a_long_url_never_pushes_the_reason_out_of_a_detail(void) {
+    static char url[6000];
+    static char proxy[6000];
+    char shown[DOWNLOAD_SHOWN_URL_SIZE];
+    download_answer answer = {0};
+    snprintf(url, sizeof url, "https://example.org/%05000d", 0);
+    snprintf(proxy, sizeof proxy, "http://proxy.example.org:3128/%05000d", 0);
+    CHECK(strcmp(download_show_url(url, shown) + strlen(shown) - 4, "0...") == 0);
+    download_request request = request_for(url, 0);
+    CHECK(!download_request_is_usable(&request, shown, &answer));
+    CHECK(strstr(answer.detail, "so it could wait for ever") != NULL);
+    download_answer_release(&answer);
+    snprintf(url, sizeof url, "https://localhost/%05000d", 0);
+    download_show_url(url, shown);
+    request = request_for(url, 5000);
+    request.proxy = proxy;
+    CHECK(!download_request_is_usable(&request, shown, &answer));
+    CHECK(strstr(answer.detail, "... may reach") != NULL);
+    download_answer_release(&answer);
+}
+
 static void a_redirect_never_leaves_https_for_plain_http(void) {
     download_request direct = request_for("https://localhost/", 5000);
     CHECK(!download_may_follow(&direct, "https://localhost/", "http://localhost/next"));
@@ -308,7 +330,7 @@ static void a_redirect_never_leaves_https_for_plain_http(void) {
 }
 
 static void expect_shown(const char *url, const char *expected) {
-    char shown[DOWNLOAD_DETAIL_SIZE];
+    char shown[DOWNLOAD_SHOWN_URL_SIZE];
     check_text(download_show_url(url, shown), expected, url);
 }
 
@@ -359,6 +381,7 @@ int main(void) {
     a_metadata_address_is_reached_by_nobody();
     a_redirect_to_the_private_network_needs_the_callers_word();
     a_direct_connection_goes_to_the_address_the_url_writes();
+    a_long_url_never_pushes_the_reason_out_of_a_detail();
     a_redirect_never_leaves_https_for_plain_http();
     a_url_is_shown_without_its_user_part_query_or_fragment();
     a_proxy_host_is_a_name_or_an_address();

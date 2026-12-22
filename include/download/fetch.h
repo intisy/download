@@ -18,7 +18,8 @@
 extern "C" {
 #endif
 
-#define DOWNLOAD_DETAIL_SIZE 1024
+/** Room for the longest detail whole: two urls as a detail tells them, 1024 bytes each, and what is said of them. */
+#define DOWNLOAD_DETAIL_SIZE 2304
 #define DOWNLOAD_NETWORK_FIX "check the network, then try again"
 #define DOWNLOAD_PUBLISHED_FIX "check that the server still publishes this url"
 

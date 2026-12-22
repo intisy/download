@@ -181,7 +181,7 @@ static void refuse_url(const download_request *request, const char *shown_url, d
                       "[::1] alone, and an address of the private network when the user listed it: write the address, as in "
                       "http://192.168.1.5, since a name can lead elsewhere";
     if (request->proxy != NULL) {
-        char proxy[DOWNLOAD_DETAIL_SIZE];
+        char proxy[DOWNLOAD_SHOWN_URL_SIZE];
         download_refuse(answer, fix, "%s is not a url a request through the proxy %s may reach", shown_url,
                         download_show_url(request->proxy, proxy));
     } else {

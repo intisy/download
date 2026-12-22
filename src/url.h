@@ -32,11 +32,14 @@ int download_goes_direct(const char *url);
  */
 int download_is_address_of(const char *url, const host_address *connected);
 
+/** The most bytes of a url a detail tells, its NUL included. */
+#define DOWNLOAD_SHOWN_URL_SIZE 1024
+
 /**
- * Writes url into shown, of DOWNLOAD_DETAIL_SIZE bytes, as a detail may tell it, and answers shown: without its user
+ * Writes url into shown, of DOWNLOAD_SHOWN_URL_SIZE bytes, as a detail may tell it, and answers shown: without its user
  * part, query and fragment, where a key may sit; `(no url)` for NULL. Of a url the library does not take, everything
  * between its scheme and its last `@` is left out, and everything after the scheme when that `@` may sit in a query,
- * since where the user part ends cannot be known.
+ * since where the user part ends cannot be known. A longer one ends in `...`, so what is said after it is never cut.
  */
 const char *download_show_url(const char *url, char *shown);
 

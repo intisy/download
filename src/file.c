@@ -205,7 +205,7 @@ static void settle(const download_request *request, partial_file *partial, const
         settle_received(partial, destination, sha256, answer);
     }
     if (answer->outcome == DOWNLOAD_NOT_MODIFIED && request->etag == NULL && request->last_modified == NULL) {
-        char shown[DOWNLOAD_DETAIL_SIZE];
+        char shown[DOWNLOAD_SHOWN_URL_SIZE];
         download_refuse(answer, "send the etag or last_modified the last stored answer carried, or neither",
                         "%s answered 304 to a request that carried no etag or last_modified",
                         download_show_url(request->url, shown));

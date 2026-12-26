@@ -7,6 +7,7 @@ The tests. Every rule of the design is a test against `http_fixture.c`, a loopba
 - [file_test.c](../../../test/file_test.c) - the file path: the pinned hash, the partial file never left, the destination kept on every failure
 - [http_fixture.c](../../../test/http_fixture.c) - the loopback server and CONNECT proxy
 - [http_fixture.h](../../../test/http_fixture.h) - the routes and proxy modes a test describes
+- [lateness.h](../../../test/lateness.h) - how late this PC wakes a thread, so a check of time that failed then is run again
 - [memory_test.c](../../../test/memory_test.c) - every allocation a fetch makes, failed one at a time, answers OUT_OF_MEMORY carrying nothing; a declared length reserves no more than a step
 - [network_test.c](../../../test/network_test.c) - a pinned file fetched over the real stack, directly and through a relayed tunnel
 - [origin_test.c](../../../test/origin_test.c) - the public origin reader through its header alone: the text of an origin, a refused url, one that does not fit, and two urls compared

@@ -12,6 +12,7 @@
 #include "download/fetch.h"
 #include "hooks.h"
 #include "http_fixture.h"
+#include "lateness.h"
 #include "request_support.h"
 #include "thread_support.h"
 
@@ -24,8 +25,9 @@
 #define STEADY_PAUSE_MILLISECONDS 500u
 #define LATE_IDLE_MILLISECONDS 400u
 #define LATE_PAUSE_MILLISECONDS 800u
-#define LATE_WAKING_MILLISECONDS 2500u
 #define STOP_ROUNDS 40u
+#define MOST_ATTEMPTS 5u
+#define MOST_LATENESS_MILLISECONDS 250u
 
 static const char *const parts[] = {"data: one\n\n", "data: two\n\n", "data: three\n\n", NULL};
 static const char *const stalled_parts[] = {"data: first\n\n", "data: never\n\n", NULL};
@@ -107,8 +109,8 @@ static void path_url(char *url, size_t capacity, unsigned short port, const char
 }
 
 /**
- * The parts are sent with a pause between them, so a stream that buffered the whole answer would hear its first byte
- * only after the last pause; this one must hear each part as it lands.
+ * The parts are sent with a pause between them, so a stream that buffered any of the answer would hear two of them at
+ * once; this one must hear each part as it lands.
  */
 static void chunks_reach_the_sink_as_they_arrive(unsigned short port) {
     char url[128];
@@ -119,23 +121,23 @@ static void chunks_reach_the_sink_as_they_arrive(unsigned short port) {
     request.response_header_names = names;
     heard listener;
     memset(&listener, 0, sizeof listener);
-    unsigned long long started = http_now_milliseconds();
     download_answer answer = stream_into(&listener, &request);
-    unsigned long long ended = http_now_milliseconds();
+    if (answer.outcome != DOWNLOAD_RECEIVED) {
+        fprintf(stderr, "a stream in parts answered outcome %d: %s\n", (int)answer.outcome, answer.detail);
+    }
     CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.status == 200);
     CHECK(listener.heads == 1 && listener.status == 200 && !listener.bytes_before_head);
     check_text(listener.content_type, "text/event-stream", "asked header in the head");
     check_text(listener.text, "data: one\n\ndata: two\n\ndata: three\n\n", "streamed text");
-    CHECK(listener.calls >= 3);
+    CHECK(listener.calls == 3);
     CHECK(listener.ends == 1 && listener.end_outcome == DOWNLOAD_RECEIVED);
-    unsigned long long first_wait = listener.arrivals[0] - started;
-    unsigned long long after_first = ended - listener.arrivals[0];
-    if (after_first < PART_PAUSE_MILLISECONDS) {
-        fprintf(stderr, "the first chunk arrived %llu ms in and only %llu ms before the end\n", first_wait,
-                after_first);
+    for (unsigned call = 1; call < listener.calls && call < CALL_LIMIT; call++) {
+        unsigned long long apart = listener.arrivals[call] - listener.arrivals[call - 1];
+        if (apart < PART_PAUSE_MILLISECONDS / 2) {
+            fprintf(stderr, "chunk %u arrived only %llu ms after the one before it\n", call + 1, apart);
+        }
+        CHECK(apart >= PART_PAUSE_MILLISECONDS / 2);
     }
-    CHECK(after_first >= PART_PAUSE_MILLISECONDS);
-    CHECK(first_wait < PART_PAUSE_MILLISECONDS);
     download_answer_release(&answer);
 }
 
@@ -324,9 +326,9 @@ static void a_part_that_came_before_the_thread_woke_is_taken(unsigned short port
     request.idle_milliseconds = LATE_IDLE_MILLISECONDS;
     heard listener;
     memset(&listener, 0, sizeof listener);
-    download_windows_run_out_late(LATE_WAKING_MILLISECONDS);
+    download_windows_wake_late(1);
     download_answer answer = stream_into(&listener, &request);
-    download_windows_run_out_late(0);
+    download_windows_wake_late(0);
     if (answer.outcome != DOWNLOAD_RECEIVED) {
         fprintf(stderr, "a part that had come was answered outcome %d: %s\n", (int)answer.outcome, answer.detail);
     }
@@ -414,7 +416,7 @@ static const http_route routes[] = {
  * Runs one test against a server of its own, so no test waits behind a stall an earlier one left the one-connection
  * server serving.
  */
-static void run_alone(void (*test)(unsigned short port)) {
+static void run_once(void (*test)(unsigned short port)) {
     http_fixture *server = http_fixture_start(routes, sizeof routes / sizeof routes[0]);
     CHECK(server != NULL);
     if (server == NULL) {
@@ -425,9 +427,44 @@ static void run_alone(void (*test)(unsigned short port)) {
     http_fixture_free(server);
 }
 
+/** The first fetch of a process loads the system's stack, which can take seconds and is no test's to time. */
+static void load_the_stack(unsigned short port) {
+    char url[128];
+    path_url(url, sizeof url, port, "/busy");
+    download_request request = request_for(url, 60000);
+    heard listener;
+    memset(&listener, 0, sizeof listener);
+    download_answer answer = stream_into(&listener, &request);
+    CHECK(answer.outcome == DOWNLOAD_STATUS);
+    download_answer_release(&answer);
+}
+
+/**
+ * Runs one test, and again when it failed while this PC let threads wake late: what the test timed was then the PC. A
+ * failure on a PC that kept up counts at once, and so does the last attempt's.
+ */
+static void run_alone(void (*test)(unsigned short port)) {
+    int failures = check_failures;
+    for (unsigned attempt = 1; attempt <= MOST_ATTEMPTS; attempt++) {
+        lateness_watch watch;
+        check_failures = failures;
+        lateness_start(&watch);
+        run_once(test);
+        unsigned late = lateness_stop(&watch);
+        if (check_failures == failures) {
+            return;
+        }
+        fprintf(stderr, "attempt %u failed while a thread woke %u ms late\n", attempt, late);
+        if (late < MOST_LATENESS_MILLISECONDS) {
+            return;
+        }
+    }
+}
+
 int main(void) {
     memset(large, 'x', sizeof large);
     download_allow_plain_http(1);
+    run_once(load_the_stack);
     run_alone(chunks_reach_the_sink_as_they_arrive);
     run_alone(a_sink_answering_stop_ends_the_transfer);
     run_alone(a_token_stops_the_transfer_from_another_thread);

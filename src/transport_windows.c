@@ -445,17 +445,22 @@ typedef enum wait_end {
 } wait_end;
 
 #ifdef DOWNLOAD_TEST_HOOKS
-static DWORD test_lateness;
+#define LONGEST_LATENESS_MILLISECONDS 60000u
 
-void download_windows_run_out_late(unsigned milliseconds) {
-    test_lateness = milliseconds;
+static int test_wakes_late;
+
+void download_windows_wake_late(int late) {
+    test_wakes_late = late;
 }
 
-static void wake_late(void) {
-    Sleep(test_lateness);
+static void wake_late(HANDLE completed) {
+    if (test_wakes_late && WaitForSingleObject(completed, LONGEST_LATENESS_MILLISECONDS) == WAIT_OBJECT_0) {
+        SetEvent(completed);
+    }
 }
 #else
-static void wake_late(void) {
+static void wake_late(HANDLE completed) {
+    (void)completed;
 }
 #endif
 
@@ -474,7 +479,7 @@ static wait_end wait_for(hop_io *io, const transfer *state, ULONGLONG deadline) 
     HANDLE events[] = {io->completed, io->stop};
     DWORD got = WaitForMultipleObjects(2, events, FALSE, idle_first ? idle : until_deadline);
     if (got == WAIT_TIMEOUT) {
-        wake_late();
+        wake_late(io->completed);
         got = WaitForMultipleObjects(2, events, FALSE, 0);
     }
     if (got == WAIT_OBJECT_0) {

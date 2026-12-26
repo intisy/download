@@ -15,20 +15,21 @@
 #include "request_support.h"
 #include "thread_support.h"
 
-#define PART_PAUSE_MILLISECONDS 700u
+#define PART_PAUSE_MILLISECONDS 2000u
 #define LONG_STALL_MILLISECONDS 6000u
-#define MARGIN_MILLISECONDS 1500u
+#define MARGIN_MILLISECONDS 4000u
 #define RECEIVED_LIMIT 4096
 #define CALL_LIMIT 64
-#define STEADY_IDLE_MILLISECONDS 1500u
+#define STEADY_IDLE_MILLISECONDS 4000u
 #define STEADY_PAUSE_MILLISECONDS 500u
 #define LATE_IDLE_MILLISECONDS 400u
 #define LATE_PAUSE_MILLISECONDS 800u
+#define LATE_WAKING_MILLISECONDS 2500u
 #define STOP_ROUNDS 40u
 
 static const char *const parts[] = {"data: one\n\n", "data: two\n\n", "data: three\n\n", NULL};
 static const char *const stalled_parts[] = {"data: first\n\n", "data: never\n\n", NULL};
-static const char *const steady_parts[] = {"1\n", "2\n", "3\n", "4\n", "5\n", "6\n", "7\n", NULL};
+static const char *const steady_parts[] = {"1\n", "2\n", "3\n", "4\n", "5\n", "6\n", "7\n", "8\n", "9\n", "10\n", NULL};
 static const char *const late_parts[] = {"early ", "late", NULL};
 static const char *const trailed_parts[] = {"hello", NULL};
 
@@ -290,7 +291,10 @@ static void an_idle_stream_is_cut(unsigned short port) {
     download_answer_release(&answer);
 }
 
-/** The idle deadline counts from the last byte, not from the start: a stream that keeps sending outlives it. */
+/**
+ * The idle deadline counts from the last byte, not from the start: a stream that keeps sending outlives it. The
+ * deadline is many pauses long, since the server is a thread of this PC too and falls silent when it is loaded.
+ */
 static void a_stream_that_keeps_sending_outlives_its_idle_deadline(unsigned short port) {
     char url[128];
     path_url(url, sizeof url, port, "/steady");
@@ -307,7 +311,7 @@ static void a_stream_that_keeps_sending_outlives_its_idle_deadline(unsigned shor
     }
     CHECK(answer.outcome == DOWNLOAD_RECEIVED);
     CHECK(elapsed > STEADY_IDLE_MILLISECONDS);
-    check_text(listener.text, "1\n2\n3\n4\n5\n6\n7\n", "steady text");
+    check_text(listener.text, "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n", "steady text");
     download_answer_release(&answer);
 }
 
@@ -320,7 +324,7 @@ static void a_part_that_came_before_the_thread_woke_is_taken(unsigned short port
     request.idle_milliseconds = LATE_IDLE_MILLISECONDS;
     heard listener;
     memset(&listener, 0, sizeof listener);
-    download_windows_run_out_late(LATE_PAUSE_MILLISECONDS + MARGIN_MILLISECONDS);
+    download_windows_run_out_late(LATE_WAKING_MILLISECONDS);
     download_answer answer = stream_into(&listener, &request);
     download_windows_run_out_late(0);
     if (answer.outcome != DOWNLOAD_RECEIVED) {

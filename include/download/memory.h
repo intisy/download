@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-/** Releases a block the library answered, such as a stored file's path; NULL does nothing. */
+/** Overwrites and frees a block the library answered, such as a stored file's path; NULL does nothing. */
 void download_release(void *block);
 
 #ifdef __cplusplus

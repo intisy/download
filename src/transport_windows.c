@@ -159,9 +159,6 @@ static int set_proxy_credentials(const download_request *request, HINTERNET hand
     int set = user != NULL && password != NULL &&
               WinHttpSetCredentials(handle, WINHTTP_AUTH_TARGET_PROXY, WINHTTP_AUTH_SCHEME_BASIC, user, password,
                                     NULL);
-    if (password != NULL) {
-        download_overwrite(password, wcslen(password) * sizeof *password);
-    }
     download_release(user);
     download_release(password);
     return set;
@@ -280,7 +277,6 @@ static wchar_t *request_headers(const download_request *request, int is_authoriz
     append_lines(headers, size, length, secret);
     int out_of_memory;
     wchar_t *wide = to_wide_reporting(headers, &out_of_memory);
-    download_overwrite(headers, size);
     download_release(headers);
     return wide;
 }
@@ -346,22 +342,27 @@ static int is_redirect(long status) {
     return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
 }
 
+/** Room for the two urls a redirect is read through. */
+typedef struct redirect_urls {
+    wchar_t location[URL_LIMIT];
+    wchar_t target[URL_LIMIT];
+} redirect_urls;
+
+static int read_redirect(HINTERNET handle, const wchar_t *current, redirect_urls *urls) {
+    DWORD size = sizeof urls->location;
+    DWORD length = URL_LIMIT;
+    return WinHttpQueryHeaders(handle, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, urls->location, &size,
+                               WINHTTP_NO_HEADER_INDEX) &&
+           UrlCombineW(current, urls->location, urls->target, &length, 0) == S_OK;
+}
+
 /** The url a redirect names in UTF-8, NULL when it names none it can be resolved to, *out_of_memory set if memory ran out. */
 static char *redirect_target(HINTERNET handle, const wchar_t *current, int *out_of_memory) {
-    wchar_t location[URL_LIMIT];
-    DWORD size = sizeof location;
-    *out_of_memory = 0;
-    if (!WinHttpQueryHeaders(handle, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, location, &size,
-                             WINHTTP_NO_HEADER_INDEX)) {
-        return NULL;
-    }
-    wchar_t target[URL_LIMIT];
-    DWORD length = URL_LIMIT;
-    if (UrlCombineW(current, location, target, &length, 0) != S_OK) {
-        return NULL;
-    }
-    char *narrow = to_utf8(target);
-    *out_of_memory = narrow == NULL;
+    redirect_urls urls;
+    int is_read = read_redirect(handle, current, &urls);
+    char *narrow = is_read ? to_utf8(urls.target) : NULL;
+    *out_of_memory = is_read && narrow == NULL;
+    download_overwrite(&urls, sizeof urls);
     return narrow;
 }
 
@@ -431,9 +432,6 @@ static void end_io(hop_io *io) {
         if (events[index] != NULL) {
             CloseHandle(events[index]);
         }
-    }
-    if (io->headers != NULL) {
-        download_overwrite(io->headers, wcslen(io->headers) * sizeof *io->headers);
     }
     download_release(io->headers);
     download_release(io->chunk);

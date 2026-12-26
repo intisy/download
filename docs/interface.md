@@ -8,6 +8,11 @@ so a member appended later never makes an older caller rebuild. The request's fi
 with `download_answer_release` or `download_release`. There is no global state but the test hooks, and every call is
 safe from any thread.
 
+**Every block the library frees is overwritten first**, whole: the body, header lines and values, urls, credentials and
+the buffers they passed through, on a failure as on success (`overwrite_test`). What the caller copied is the caller's,
+and `detail` stands in its own struct. The two stacks keep copies of their own, which the library cannot reach: see
+[platforms.md](platforms.md).
+
 ## One request
 
 `download_request` (`fetch.h`) names the url, the method (NULL is GET), a body with its content type for a write, whole

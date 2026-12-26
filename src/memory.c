@@ -7,6 +7,20 @@
 #include "hooks.h"
 
 #ifdef DOWNLOAD_TEST_HOOKS
+#include <wchar.h>
+#endif
+
+/**
+ * Stands before each block: its length, so all of it can be overwritten however much of it was filled.
+ *
+ * @implNote 16 bytes, so a block stays aligned as malloc aligned it.
+ */
+typedef union block_head {
+    size_t length;
+    unsigned char room[16];
+} block_head;
+
+#ifdef DOWNLOAD_TEST_HOOKS
 
 /** @implNote Counting is not thread safe: a test arms it on the thread that allocates. */
 static uint64_t countdown;
@@ -30,24 +44,85 @@ static int fails_now(void) {
     return countdown == 0;
 }
 
+#define WATCHED_LIMIT 64
+
+static const char *watched;
+static wchar_t watched_wide[WATCHED_LIMIT];
+static uint64_t released_with_text;
+
+void download_watch_for(const char *text) {
+    size_t length = text == NULL ? 0 : strlen(text);
+    for (size_t index = 0; index < length && index < WATCHED_LIMIT; index++) {
+        watched_wide[index] = (wchar_t)text[index];
+    }
+    watched = text;
+    released_with_text = 0;
+}
+
+uint64_t download_released_with_text(void) {
+    return released_with_text;
+}
+
+static int holds(const unsigned char *bytes, size_t length, const void *wanted, size_t width) {
+    for (size_t at = 0; at + width <= length; at++) {
+        if (memcmp(bytes + at, wanted, width) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void look_into(const void *bytes, size_t length) {
+    if (watched != NULL) {
+        size_t width = strlen(watched);
+        released_with_text += holds(bytes, length, watched, width) ||
+                              holds(bytes, length, watched_wide, width * sizeof *watched_wide);
+    }
+}
+
 #else
 
 static int fails_now(void) {
     return 0;
 }
 
+static void look_into(const void *bytes, size_t length) {
+    (void)bytes;
+    (void)length;
+}
+
 #endif
 
 void *download_allocate(size_t bytes) {
-    return fails_now() ? NULL : malloc(bytes == 0 ? 1 : bytes);
+    if (fails_now() || bytes > SIZE_MAX - sizeof(block_head)) {
+        return NULL;
+    }
+    block_head *head = malloc(sizeof *head + bytes);
+    if (head == NULL) {
+        return NULL;
+    }
+    head->length = bytes;
+    return head + 1;
 }
 
 void *download_reallocate(void *block, size_t bytes) {
-    return fails_now() ? NULL : realloc(block, bytes == 0 ? 1 : bytes);
+    void *moved = download_allocate(bytes);
+    if (moved != NULL && block != NULL) {
+        size_t held = ((block_head *)block - 1)->length;
+        memcpy(moved, block, held < bytes ? held : bytes);
+        download_release(block);
+    }
+    return moved;
 }
 
 void download_release(void *block) {
-    free(block);
+    if (block == NULL) {
+        return;
+    }
+    block_head *head = (block_head *)block - 1;
+    download_overwrite(block, head->length);
+    look_into(block, head->length);
+    free(head);
 }
 
 char *download_copy_text(const char *text, size_t length) {
@@ -59,9 +134,14 @@ char *download_copy_text(const char *text, size_t length) {
     return copy;
 }
 
+/**
+ * Volatile, so no compiler can know that it is memset and leave out what fills a block about to be freed.
+ * Profile-guided optimization may guess it and call memset itself: look at the machine code before such a build.
+ */
+static void *(*const volatile fill)(void *, int, size_t) = memset;
+
 void download_overwrite(void *bytes, size_t length) {
-    volatile unsigned char *cursor = bytes;
-    while (length-- > 0) {
-        *cursor++ = 0;
+    if (length > 0) {
+        fill(bytes, 0, length);
     }
 }

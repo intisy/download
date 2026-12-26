@@ -86,6 +86,27 @@ pausing 700 ms between parts, the first part reached the sink well before the la
   are checked in the transfer-info callback, which libcurl calls at least once a second while it waits and on every
   read while bytes flow. A stop therefore lands within about a second on libcurl and at once on WinHTTP.
 
+## What the stacks keep in freed memory
+
+The library overwrites its own blocks before it frees them. What it hands over is copied by the stack, and neither
+offers a way to have its copies overwritten. Measured 2026-12-26 by searching the process's own memory for a text after
+the answer was released, over plain http; no test holds it, and TLS, whose buffers come on top, was not looked at.
+
+| what | WinHTTP | libcurl 8.5.0 |
+|---|---|---|
+| the url, a redirect's target included | kept | kept |
+| request header lines, the authorization included | kept | kept |
+| the body sent | not found | kept |
+| header lines answered, asked for or not | kept | kept |
+| the body answered, a short one | kept | kept |
+| the proxy's password | not found as written | not found as written |
+
+- The proxy's password leaves both stacks in base64, which was not searched for.
+- libcurl's receive buffer is handed to the callbacks, but its documentation forbids changing a header line there and
+  does not allow it for the body, so neither is overwritten. The header lines in the list it is given are the one
+  copy it lets the caller reach, and they are overwritten.
+- So a process that must hold no trace of an answer ends once it has used it.
+
 ## Trailers and HEAD
 
 - **libcurl hands a chunked answer's trailers, and the blank line ending them, to the header callback**, where a

@@ -342,7 +342,6 @@ static int append_header(const curl_api *api, curl_slist **headers, const char *
     }
     snprintf(line, size, "%s%s", name, value);
     curl_slist *grown = api->slist_append(*headers, line);
-    download_overwrite(line, size);
     download_release(line);
     *headers = grown != NULL ? grown : *headers;
     return grown != NULL;

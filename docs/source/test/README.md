@@ -10,6 +10,7 @@ The tests. Every rule of the design is a test against `http_fixture.c`, a loopba
 - [memory_test.c](../../../test/memory_test.c) - every allocation a fetch makes, failed one at a time, answers OUT_OF_MEMORY carrying nothing
 - [network_test.c](../../../test/network_test.c) - a pinned file fetched over the real stack, directly and through a relayed tunnel
 - [origin_test.c](../../../test/origin_test.c) - the public origin reader through its header alone: the text of an origin, a refused url, one that does not fit, and two urls compared
+- [overwrite_test.c](../../../test/overwrite_test.c) - every place of a request and an answer holding a secret in turn, and no block freed with it
 - [plain_proxy_test.c](../../../test/plain_proxy_test.c) - the plain http hook through a named proxy: carried with it on, refused unsent with it off
 - [proxy_test.c](../../../test/proxy_test.c) - the tunnel the proxy cannot read, a refused tunnel, credentials, and every proxy that is refused
 - [request_support.h](../../../test/request_support.h) - building a request and an empty answer

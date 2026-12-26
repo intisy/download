@@ -12,8 +12,8 @@ The library's sources. A request is checked in `request.c` before anything is se
 - [file_system_posix.c](../../../src/file_system_posix.c) - those operations on POSIX, the lock an flock so two threads exclude each other
 - [file_system_windows.c](../../../src/file_system_windows.c) - those operations on Windows over UTF-16 paths, the lock a LockFileEx
 - [hooks.h](../../../src/hooks.h) - the test hooks, compiled only into the test build of the library
-- [memory.c](../../../src/memory.c) - the one allocator, which the test build can make fail at any allocation
-- [memory_internal.h](../../../src/memory_internal.h) - the allocator and the overwrite of secrets before release
+- [memory.c](../../../src/memory.c) - the one allocator, which overwrites each block before it frees it, and which the test build can make fail at any allocation
+- [memory_internal.h](../../../src/memory_internal.h) - the allocator, and the overwrite of what stands outside its blocks
 - [request.c](../../../src/request.c) - the checks a request passes before anything is sent, the proxy form, origins and loopback
 - [request.h](../../../src/request.h) - those checks and the url helpers both stacks use
 - [sha256.c](../../../src/sha256.c) - SHA-256, lifted from naula

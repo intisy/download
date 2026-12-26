@@ -21,6 +21,15 @@ void download_fail_allocation_at(uint64_t attempt);
 
 uint64_t download_allocation_attempts(void);
 
+/**
+ * From now on looks into every block the library releases, as it is freed, for `text`, in UTF-8 and in wide characters.
+ * The text, of at most 64 characters, stays the caller's; NULL ends it. Resets the count either way.
+ */
+void download_watch_for(const char *text);
+
+/** How many blocks were freed while they still held the watched text. */
+uint64_t download_released_with_text(void);
+
 /** Names every partial file `<destination's folder>.download-<suffix>.partial`, so a test can plant a link there; NULL restores it. */
 void download_use_partial_suffix(const char *suffix);
 

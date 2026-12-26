@@ -12,12 +12,18 @@
 #define FILE_CHUNK 65536
 #define UNWRITABLE_FIX "free space where the file is written, or name a writable destination"
 
+/** Keeps a file's bytes out of a buffer of the C library, which would free it as it is. */
+static void keep_unbuffered(FILE *file) {
+    setvbuf(file, NULL, _IONBF, 0);
+}
+
 hash_result download_hash_file(const char *path, char out_hex[DOWNLOAD_SHA256_HEX_SIZE]) {
     int out_of_memory;
     FILE *file = download_open_file(path, 0, &out_of_memory);
     if (file == NULL) {
         return out_of_memory ? HASH_OUT_OF_MEMORY : HASH_UNREADABLE;
     }
+    keep_unbuffered(file);
     uint8_t *chunk = download_allocate(FILE_CHUNK);
     if (chunk == NULL) {
         fclose(file);
@@ -33,6 +39,7 @@ hash_result download_hash_file(const char *path, char out_hex[DOWNLOAD_SHA256_HE
     fclose(file);
     download_release(chunk);
     download_sha256_hex(&hash, out_hex);
+    download_overwrite(&hash, sizeof hash);
     return failed ? HASH_UNREADABLE : HASHED;
 }
 
@@ -133,6 +140,7 @@ static int open_partial(const char *destination, partial_file *partial, download
     int out_of_memory = made < 0;
     partial->file = made > 0 ? download_create_file(partial->path, &out_of_memory) : NULL;
     if (partial->file != NULL) {
+        keep_unbuffered(partial->file);
         return 1;
     }
     download_release(partial->path);

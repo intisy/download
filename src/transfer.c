@@ -339,4 +339,5 @@ void transfer_finish(transfer *state) {
     download_answer *answer = state->answer;
     answer->bytes = state->bytes;
     download_sha256_hex(&state->hash, answer->sha256);
+    download_overwrite(&state->hash, sizeof state->hash);
 }

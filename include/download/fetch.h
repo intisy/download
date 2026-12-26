@@ -136,7 +136,7 @@ typedef struct download_answer {
     int already_stored;
 } download_answer;
 
-/** Releases what the answer holds and leaves its members empty; its `size` is kept. */
+/** Overwrites and frees what the answer holds and leaves its members empty; its `size` is kept. */
 void download_answer_release(download_answer *answer);
 
 /**

@@ -30,6 +30,9 @@ void download_run(const download_request *request, download_answer *answer, cons
     transfer_finish(&state);
 }
 
+/** The most bytes a declared length alone reserves: a server can declare far more than it sends. */
+#define MOST_RESERVED ((size_t)1024 * 1024)
+
 typedef struct memory_body {
     download_answer *answer;
     uint64_t limit;
@@ -63,7 +66,8 @@ static transfer_stop memory_head(void *context, long status, const char *const *
     (void)values;
     (void)count;
     int reserves = status >= 200 && status <= 299 && declared_known && declared > 0 && declared <= body->limit;
-    return !reserves || grow(body, (size_t)declared) ? STOP_NONE : STOP_OUT_OF_MEMORY;
+    size_t reserved = declared < MOST_RESERVED ? (size_t)declared : MOST_RESERVED;
+    return !reserves || grow(body, reserved) ? STOP_NONE : STOP_OUT_OF_MEMORY;
 }
 
 static transfer_stop memory_bytes(void *context, const uint8_t *bytes, size_t length) {

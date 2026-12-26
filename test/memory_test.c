@@ -21,6 +21,8 @@
 #define ETAG "\"validator\""
 #define LAST_MODIFIED "Wed, 21 Oct 2015 07:28:00 GMT"
 #define ATTEMPT_LIMIT 600u
+#define FAR_TOO_MANY_BYTES 2000000000u
+#define MOST_RESERVED (1024u * 1024u)
 
 static const char *const header_lines[] = {"Accept: application/json", NULL};
 static const char *const asked_names[] = {"X-Asked", NULL};
@@ -36,6 +38,7 @@ typedef enum fetch_way {
 static const char *const way_names[] = {"memory", "file", "store", "stream"};
 
 static char folder[1000];
+static char long_body[3 * MOST_RESERVED + 7];
 static char body_sha256[DOWNLOAD_SHA256_HEX_SIZE];
 
 static download_verdict take_nothing(void *context, const uint8_t *bytes, size_t length) {
@@ -112,7 +115,40 @@ static void every_allocation_answers_out_of_memory_when_it_fails(fetch_way way, 
     CHECK(attempt > 1 && attempt <= ATTEMPT_LIMIT);
 }
 
+/** The server's word alone reserves no more than a step, however much it declares. */
+static void a_declared_length_reserves_no_more_than_a_step(unsigned short port) {
+    char url[96];
+    url_of(url, sizeof url, "127.0.0.1", port, "/boastful");
+    download_request request = limited_request_for(url, 5000, FAR_TOO_MANY_BYTES);
+    download_answer answer = empty_answer();
+    download_fail_allocation_at(0);
+    download_fetch_into_memory(&request, &answer);
+    size_t largest = download_largest_allocation();
+    if (largest > MOST_RESERVED) {
+        fprintf(stderr, "a body of one byte that declared %u had %llu reserved\n", FAR_TOO_MANY_BYTES,
+                (unsigned long long)largest);
+    }
+    CHECK(largest <= MOST_RESERVED);
+    CHECK(answer.outcome == DOWNLOAD_CUT_OFF && answer.cut == DOWNLOAD_CUT_SHORT);
+    CHECK(answer.declared == FAR_TOO_MANY_BYTES && answer.body == NULL);
+    download_answer_release(&answer);
+}
+
+static void a_body_longer_than_the_step_arrives_whole(unsigned short port) {
+    char url[96];
+    url_of(url, sizeof url, "127.0.0.1", port, "/long");
+    download_request request = limited_request_for(url, 20000, sizeof long_body);
+    download_answer answer = empty_answer();
+    download_fetch_into_memory(&request, &answer);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.bytes == sizeof long_body);
+    CHECK(answer.body != NULL && memcmp(answer.body, long_body, sizeof long_body) == 0);
+    download_answer_release(&answer);
+}
+
 static void prepare(void) {
+    for (size_t index = 0; index < sizeof long_body; index++) {
+        long_body[index] = (char)(index * 31 >> 7);
+    }
     download_sha256 hash;
     download_sha256_start(&hash);
     download_sha256_add(&hash, (const uint8_t *)BODY, strlen(BODY));
@@ -125,7 +161,7 @@ int main(void) {
     download_allow_plain_http(1);
     prepare();
     char location[160];
-    http_route routes[2];
+    http_route routes[4];
     memset(routes, 0, sizeof routes);
     routes[0].path = "/start";
     routes[0].status = 302;
@@ -140,7 +176,17 @@ int main(void) {
     routes[1].declared_length = HTTP_ROUTE_BODY_LENGTH;
     routes[1].etag = ETAG;
     routes[1].last_modified = LAST_MODIFIED;
-    http_fixture *server = http_fixture_start(routes, 2);
+    routes[2].path = "/boastful";
+    routes[2].status = 200;
+    routes[2].body = "x";
+    routes[2].body_length = 1;
+    routes[2].declared_length = FAR_TOO_MANY_BYTES;
+    routes[3].path = "/long";
+    routes[3].status = 200;
+    routes[3].body = long_body;
+    routes[3].body_length = sizeof long_body;
+    routes[3].declared_length = HTTP_ROUTE_BODY_LENGTH;
+    http_fixture *server = http_fixture_start(routes, 4);
     CHECK(server != NULL);
     if (server == NULL) {
         return check_summary("memory_test");
@@ -152,6 +198,8 @@ int main(void) {
     for (int way = 0; way < WAY_COUNT; way++) {
         every_allocation_answers_out_of_memory_when_it_fails((fetch_way)way, url);
     }
+    a_declared_length_reserves_no_more_than_a_step(http_fixture_port(server));
+    a_body_longer_than_the_step_arrives_whole(http_fixture_port(server));
     free(http_fixture_stop(server));
     http_fixture_free(server);
     return check_summary("memory_test");

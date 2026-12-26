@@ -7,6 +7,7 @@
  * library carries none of these symbols, so it takes http: to loopback alone and can fail no allocation on purpose.
  */
 
+#include <stddef.h>
 #include <stdint.h>
 
 /**
@@ -16,10 +17,13 @@
  */
 void download_allow_plain_http(int allowed);
 
-/** Makes the given allocation from now fail, 1 being the next; 0 disarms. Resets the attempt count either way. */
+/** Makes the given allocation from now fail, 1 being the next; 0 disarms. Starts the two counts below anew either way. */
 void download_fail_allocation_at(uint64_t attempt);
 
 uint64_t download_allocation_attempts(void);
+
+/** The most bytes any one allocation asked for. */
+size_t download_largest_allocation(void);
 
 /**
  * From now on looks into every block the library releases, as it is freed, for `text`, in UTF-8 and in wide characters.

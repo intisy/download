@@ -114,7 +114,9 @@ Every answer carries `bytes` and `sha256` of the body taken, and the final answe
 sets only this one), and `connect_milliseconds` the connection (15 seconds when 0, never past the deadline). A
 CUT_OFF answer says which ended it in `cut`: SHORT (fewer bytes than the declared length), DEADLINE, IDLE or CONNECT.
 `limited` with `byte_limit` bounds the body: a declared length past it is refused as TOO_LARGE before a byte of the
-body is read, and an undeclared body is stopped at the limit.
+body is read, and an undeclared body is stopped at the limit. A whole fetch reserves at most 1 MiB on the word of a
+declared length and doubles from there as bytes arrive, so a server that declares much and sends little costs little
+(`memory_test`).
 
 ## Response headers by name
 

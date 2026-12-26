@@ -25,18 +25,25 @@ typedef union block_head {
 /** @implNote Counting is not thread safe: a test arms it on the thread that allocates. */
 static uint64_t countdown;
 static uint64_t attempts;
+static size_t largest;
 
 void download_fail_allocation_at(uint64_t attempt) {
     countdown = attempt;
     attempts = 0;
+    largest = 0;
 }
 
 uint64_t download_allocation_attempts(void) {
     return attempts;
 }
 
-static int fails_now(void) {
+size_t download_largest_allocation(void) {
+    return largest;
+}
+
+static int fails_now(size_t bytes) {
     attempts++;
+    largest = bytes > largest ? bytes : largest;
     if (countdown == 0) {
         return 0;
     }
@@ -82,7 +89,8 @@ static void look_into(const void *bytes, size_t length) {
 
 #else
 
-static int fails_now(void) {
+static int fails_now(size_t bytes) {
+    (void)bytes;
     return 0;
 }
 
@@ -94,7 +102,7 @@ static void look_into(const void *bytes, size_t length) {
 #endif
 
 void *download_allocate(size_t bytes) {
-    if (fails_now() || bytes > SIZE_MAX - sizeof(block_head)) {
+    if (fails_now(bytes) || bytes > SIZE_MAX - sizeof(block_head)) {
         return NULL;
     }
     block_head *head = malloc(sizeof *head + bytes);

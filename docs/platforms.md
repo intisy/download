@@ -89,19 +89,23 @@ pausing 700 ms between parts, the first part reached the sink well before the la
 ## What the stacks keep in freed memory
 
 The library overwrites its own blocks before it frees them. What it hands over is copied by the stack, and neither
-offers a way to have its copies overwritten. Measured 2026-12-26 by searching the process's own memory for a text after
-the answer was released, over plain http; no test holds it, and TLS, whose buffers come on top, was not looked at.
+offers a way to have its copies overwritten. Measured on 2026-12-26 and 2026-12-27 by searching the process's own
+memory for a text, in UTF-8 and in wide characters, after the answer was released; no test holds it. The https column
+is TLS 1.3 to a server on the same PC, in a build made for the measurement that took the server's own certificate.
 
-| what | WinHTTP | libcurl 8.5.0 |
-|---|---|---|
-| the url, a redirect's target included | kept | kept |
-| request header lines, the authorization included | kept | kept |
-| the body sent | not found | kept |
-| header lines answered, asked for or not | kept | kept |
-| the body answered, a short one | kept | kept |
-| the proxy's password | not found as written | not found as written |
+| what | WinHTTP, http | WinHTTP, https | libcurl 8.5.0, http |
+|---|---|---|---|
+| the url | kept | kept | kept |
+| a redirect's target | kept | not measured | kept |
+| request header lines, the authorization included | kept | kept | kept |
+| the body sent | not found | not found | kept |
+| header lines answered, asked for or not | kept | kept | kept |
+| the body answered, a short one | kept | kept | kept |
+| the proxy's password as written | not found | not found | not found |
+| the proxy's user and password in base64 | kept | kept | not measured |
 
-- The proxy's password leaves both stacks in base64, which was not searched for.
+- libcurl over https was not measured.
+- base64 hides nothing: a proxy's password can be read from what WinHTTP keeps.
 - libcurl's receive buffer is handed to the callbacks, but its documentation forbids changing a header line there and
   does not allow it for the body, so neither is overwritten. The header lines in the list it is given are the one
   copy it lets the caller reach, and they are overwritten.

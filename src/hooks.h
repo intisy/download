@@ -44,6 +44,9 @@ void download_use_partial_suffix(const char *suffix);
  */
 void download_windows_close_at(int point);
 
+/** Holds the thread back that long whenever a wait for the server ran out, as a loaded PC does; 0 never. */
+void download_windows_run_out_late(unsigned milliseconds);
+
 #define DOWNLOAD_CLOSE_AFTER_RECEIVE 1
 #define DOWNLOAD_CLOSE_AFTER_EXCHANGE 2
 

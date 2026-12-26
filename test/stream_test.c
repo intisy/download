@@ -22,11 +22,14 @@
 #define CALL_LIMIT 64
 #define STEADY_IDLE_MILLISECONDS 1500u
 #define STEADY_PAUSE_MILLISECONDS 500u
+#define LATE_IDLE_MILLISECONDS 400u
+#define LATE_PAUSE_MILLISECONDS 800u
 #define STOP_ROUNDS 40u
 
 static const char *const parts[] = {"data: one\n\n", "data: two\n\n", "data: three\n\n", NULL};
 static const char *const stalled_parts[] = {"data: first\n\n", "data: never\n\n", NULL};
 static const char *const steady_parts[] = {"1\n", "2\n", "3\n", "4\n", "5\n", "6\n", "7\n", NULL};
+static const char *const late_parts[] = {"early ", "late", NULL};
 static const char *const trailed_parts[] = {"hello", NULL};
 
 /** What a stream heard: the head, each chunk's arrival time and the text, and the settled answer. */
@@ -308,6 +311,27 @@ static void a_stream_that_keeps_sending_outlives_its_idle_deadline(unsigned shor
     download_answer_release(&answer);
 }
 
+#if defined(_WIN32)
+/** On a loaded PC the thread wakes some time after its wait ran out: what came until then came. */
+static void a_part_that_came_before_the_thread_woke_is_taken(unsigned short port) {
+    char url[128];
+    path_url(url, sizeof url, port, "/late");
+    download_request request = request_for(url, 0);
+    request.idle_milliseconds = LATE_IDLE_MILLISECONDS;
+    heard listener;
+    memset(&listener, 0, sizeof listener);
+    download_windows_run_out_late(LATE_PAUSE_MILLISECONDS + MARGIN_MILLISECONDS);
+    download_answer answer = stream_into(&listener, &request);
+    download_windows_run_out_late(0);
+    if (answer.outcome != DOWNLOAD_RECEIVED) {
+        fprintf(stderr, "a part that had come was answered outcome %d: %s\n", (int)answer.outcome, answer.detail);
+    }
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED);
+    check_text(listener.text, "early late", "text of a late waking");
+    download_answer_release(&answer);
+}
+#endif
+
 /** Trailers after a chunked body are not the head: a Content-Length there declares nothing, and no asked value comes from them. */
 static void trailers_are_not_read_as_the_head(unsigned short port) {
     char url[128];
@@ -374,6 +398,7 @@ static const http_route routes[] = {
      PART_PAUSE_MILLISECONDS, 0, parts, NULL},
     {"/stalled", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, LONG_STALL_MILLISECONDS, 0, stalled_parts, NULL},
     {"/steady", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, STEADY_PAUSE_MILLISECONDS, 0, steady_parts, NULL},
+    {"/late", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, LATE_PAUSE_MILLISECONDS, 0, late_parts, NULL},
     {"/busy", 503, NULL, "{\"error\":\"busy\"}", 16, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL},
     {"/trailed", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, 0, 0, trailed_parts,
      "X-Asked: from-the-trailer\r\nContent-Length: 999\r\n"},
@@ -406,6 +431,9 @@ int main(void) {
     run_alone(many_stops_at_every_moment_each_end_their_transfer);
     run_alone(an_idle_stream_is_cut);
     run_alone(a_stream_that_keeps_sending_outlives_its_idle_deadline);
+#if defined(_WIN32)
+    run_alone(a_part_that_came_before_the_thread_woke_is_taken);
+#endif
     run_alone(a_status_body_is_streamed_too);
     run_alone(trailers_are_not_read_as_the_head);
     run_alone(a_declared_length_past_the_limit_is_refused_before_reading);

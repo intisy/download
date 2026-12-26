@@ -444,7 +444,27 @@ typedef enum wait_end {
     WAIT_DEADLINE
 } wait_end;
 
-/** Waits for the call in flight, bounded by the idle deadline and what is left of the overall one. */
+#ifdef DOWNLOAD_TEST_HOOKS
+static DWORD test_lateness;
+
+void download_windows_run_out_late(unsigned milliseconds) {
+    test_lateness = milliseconds;
+}
+
+static void wake_late(void) {
+    Sleep(test_lateness);
+}
+#else
+static void wake_late(void) {
+}
+#endif
+
+/**
+ * Waits for the call in flight, bounded by the idle deadline and what is left of the overall one.
+ *
+ * @implNote On a loaded PC the thread wakes some time after its wait ran out, so what came until then is looked for
+ * once more: an answer that is there is not reported as missing.
+ */
 static wait_end wait_for(hop_io *io, const transfer *state, ULONGLONG deadline) {
     DWORD idle = state->request.idle_milliseconds;
     ULONGLONG now = GetTickCount64();
@@ -453,6 +473,10 @@ static wait_end wait_for(hop_io *io, const transfer *state, ULONGLONG deadline) 
     int idle_first = idle != 0 && idle < until_deadline;
     HANDLE events[] = {io->completed, io->stop};
     DWORD got = WaitForMultipleObjects(2, events, FALSE, idle_first ? idle : until_deadline);
+    if (got == WAIT_TIMEOUT) {
+        wake_late();
+        got = WaitForMultipleObjects(2, events, FALSE, 0);
+    }
     if (got == WAIT_OBJECT_0) {
         return WAIT_COMPLETED;
     }

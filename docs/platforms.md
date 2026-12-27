@@ -38,8 +38,16 @@ The variables mean the same on every system, since `proxy.c` reads them and neit
   WinHTTP speaks to an http proxy alone.
 - **`NO_PROXY`** is a list with commas or blanks between its entries. `*` alone means every host; inside a list it means
   nothing. `example.com`, with or without a dot before it, means that host and every host below it, at any port; an
-  entry with a port matches nothing. An address is compared as an address, an IPv6 one written without brackets, and
-  `10.0.0.0/8` means a network. It counts for the system's proxy too, not for one the request names.
+  entry with a port matches nothing, and neither does `*.example.com`: write `example.com`. An address is compared as an
+  address, an IPv6 one written without brackets, and `10.0.0.0/8` means a network. `0.0.0.0/0` means every IPv4 address,
+  and a network whose count of bits is no number or too large matches nothing; libcurl reads both so in 8.24.0, while
+  8.5.0 takes the first for the address 0.0.0.0 alone and a count that is no number for none. It counts for the
+  system's proxy too, not for one the request names.
+- **A SOCKS5 proxy is offered the user and the password given with it and nothing else** (`CURLOPT_SOCKS5_AUTH`).
+  libcurl left to itself also offers the user's own Kerberos sign-in (measured with 8.19.0). The option came with
+  7.55.0, so a libcurl 7.54 still offers it.
+- **On Windows a user and a password are UTF-8**, percent-decoded: WinHTTP takes them as UTF-16. `%E9` alone is refused,
+  naming the variable. libcurl sends any bytes.
 - **A value that cannot be used is refused**, naming the variable and never its value, and nothing is sent: no direct
   connection and no other proxy takes its place. This is stricter than libcurl, which connects to a cloud machine's
   credential address, and to the host `user` for a password with a `/` in it.
@@ -119,8 +127,7 @@ Each cell is five requests, measured 2026-12-27 on Windows 11 build 26300:
   with both kinds of address the first IPv6 one gets 300 ms, then the first IPv4 one the whole connect timeout, then the
   IPv6 one again with the whole timeout. This holds for every host, not for localhost alone. A closed port on this
   machine was given up well before the 300 ms. So where IPv6 needs longer than 300 ms and IPv4 swallows every packet,
-  WinHTTP connects only after the 300 ms and the whole connect timeout, which is later than `connect_milliseconds`
-  allows: the request ends as CONNECT.
+  WinHTTP comes back to IPv6 later than `connect_milliseconds` allows: the request ends as CONNECT.
 - **The page names no Windows version for it.** A Windows that does not know the option refuses it, which is ignored:
   the request connects as before (`transport_test`, the refusal through a test hook).
 - **libcurl does this by itself**: curl for Windows 8.23.0 connected in 2 ms and 8.19.0 in 204 to 208 ms, the delay it
@@ -135,12 +142,18 @@ pausing 700 ms between parts, the first part reached the sink well before the la
 
 ## Deadlines
 
-- **WinHTTP's connect timeout bounds no connection**: it is given to each address anew, and neither a TLS handshake nor
-  a proxy's answer to a CONNECT is under it. With 500 ms, a closed port of `localhost` ended after 4.1 s as an error and
-  a server that never answered TLS only with the overall deadline. The transfer's own wait ends it instead, at 500 to
-  550 ms (`transport_test`). An address that swallows packets uses up the whole time, so WinHTTP never comes to the
-  next one. libcurl does: its connect timeout bounds the whole phase, it tries IPv6 and IPv4 side by side, and 8.5.0
-  gives an address half of what is left while another follows (`lib/connect.c`).
+- **WinHTTP's connect timeout is too coarse to bound a connection**: it fires on a grid of four seconds, so 250 ms to
+  3 s ended an address that swallows packets after 4.0 s, 5 s after 8.0 s and 15 s after 16.0 s, and neither a TLS
+  handshake nor a proxy's answer to a CONNECT is under it. The transfer's own wait ends the connection instead, at 500
+  to 550 ms for 500 (`transport_test`).
+- **On Windows a host's second address is seldom tried after one that swallows packets.** When WinHTTP's timeout fires
+  it ends the whole connection, and the next address gets its turn only once Windows' own TCP gives the first one up,
+  after 21 s. Of two IPv4 addresses, the first dead and the second answering, a timeout of 250 ms to 15 s never reached
+  the second, and one of 60 s did after 21.2 s (measured 2026-12-27 with the two addresses put in place of a lookup's
+  answer). So a shorter timeout for WinHTTP would help no such host and would cut short one that is only slow; what
+  reaches the second address is a `connect_milliseconds` above 21 s, and above 43 s the third. A closed port is given
+  up after two seconds, and the next address follows. libcurl tries IPv6 and IPv4 side by side, and 8.5.0 gives an
+  address half of what is left while another follows (`lib/connect.c`).
 - **WinHTTP's receive timeout fires on a grid of about four seconds**: an idle timeout of 300 ms, 600 ms, 1.2 s or
   2.4 s ended the stream at 3.98 s, and 5 s at 7.97 s. WinHTTP therefore runs asynchronously: each call's completion
   is an event, and the idle deadline and what is left of the overall one bound each wait for it, so they land within

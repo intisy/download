@@ -17,6 +17,9 @@ void download_transport_run(transfer *state);
  */
 char *download_environment_text(const char *name, int *out_of_memory);
 
+/** Whether the stack can send a user or a password of these bytes, NULL among them. One definition per platform. */
+int download_transport_takes_credential(const char *text);
+
 /** Whether the stack can speak to a proxy of `scheme`, one of proxy.c's. One definition per platform. */
 int download_transport_takes_proxy(const char *scheme);
 

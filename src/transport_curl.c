@@ -60,6 +60,7 @@ enum {
     CURLOPT_PROTOCOLS = 181,
     CURLOPT_REDIR_PROTOCOLS = 182,
     CURLOPT_HEADEROPT = 229,
+    CURLOPT_SOCKS5_AUTH = 267,
     CURLOPT_SUPPRESS_CONNECT_HEADERS = 265
 };
 
@@ -72,7 +73,8 @@ enum {
     CURLE_COULDNT_RESOLVE_PROXY = 5,
     CURLE_COULDNT_RESOLVE_HOST = 6,
     CURLE_PARTIAL_FILE = 18,
-    CURLE_OPERATION_TIMEDOUT = 28
+    CURLE_OPERATION_TIMEDOUT = 28,
+    CURLE_UNKNOWN_OPTION = 48
 };
 
 typedef struct curl_slist {
@@ -403,10 +405,25 @@ char *download_environment_text(const char *name, int *out_of_memory) {
     return copy;
 }
 
+int download_transport_takes_credential(const char *text) {
+    (void)text;
+    return 1;
+}
+
 /** @implNote libcurl speaks to every kind; one built without TLS to a proxy says so when it is asked. */
 int download_transport_takes_proxy(const char *scheme) {
     (void)scheme;
     return 1;
+}
+
+/**
+ * Keeps a SOCKS5 proxy from being offered the user's own Kerberos sign-in, which libcurl offers unasked.
+ *
+ * @implNote The option came with 7.55.0, so the one older version taken, 7.54, does not know it.
+ */
+static int offer_given_credentials_alone(const curl_api *api, curl_handle *curl) {
+    int code = api->easy_setopt(curl, CURLOPT_SOCKS5_AUTH, (long)CURLAUTH_BASIC);
+    return code == CURLE_OK || code == CURLE_UNKNOWN_OPTION;
 }
 
 /**
@@ -422,7 +439,7 @@ static int configure_proxy(const curl_api *api, curl_handle *curl, const hop_pro
     snprintf(url, sizeof url, "%s://%s:%u", proxy->scheme, proxy->host, proxy->port);
     int set = api->easy_setopt(curl, CURLOPT_PROXY, url) == CURLE_OK &&
               api->easy_setopt(curl, CURLOPT_HTTPPROXYTUNNEL, 1L) == CURLE_OK &&
-              api->easy_setopt(curl, CURLOPT_NOPROXY, "") == CURLE_OK;
+              api->easy_setopt(curl, CURLOPT_NOPROXY, "") == CURLE_OK && offer_given_credentials_alone(api, curl);
     if (set && proxy->user != NULL) {
         set = api->easy_setopt(curl, CURLOPT_PROXYUSERNAME, proxy->user) == CURLE_OK &&
               api->easy_setopt(curl, CURLOPT_PROXYPASSWORD, proxy->password) == CURLE_OK &&

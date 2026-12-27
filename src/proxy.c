@@ -251,6 +251,14 @@ static int take_variable(const transfer *state, hop_proxy *proxy) {
                         proxy->variable, state->shown_url);
         return 0;
     }
+    if (!download_transport_takes_credential(proxy->user) || !download_transport_takes_credential(proxy->password)) {
+        download_refuse(state->answer,
+                        "set the variable to http://user:password@host:port with every character past ASCII written as "
+                        "its UTF-8 bytes, such as %C3%A9, or to http://host:port",
+                        "%s holds a user or a password that is not UTF-8, so %s was not sent", proxy->variable,
+                        state->shown_url);
+        return 0;
+    }
     if (!download_transport_takes_proxy(proxy->scheme)) {
         download_refuse(state->answer, "set the variable to an http proxy, http://host:port, or leave it empty",
                         "%s names a %s proxy, which this system has no way to speak to, so %s was not sent",

@@ -103,6 +103,10 @@ static const proxy_case cases[] = {
     {"a proxy WinHTTP cannot speak to", {{"ALL_PROXY", "socks5h://user:" SECRET "@127.0.0.1:PORT"}}, TARGET,
      REFUSED_UNSENT, "ALL_PROXY"},
     {"a proxy behind TLS", {{"HTTPS_PROXY", "https://127.0.0.1:PORT"}}, TARGET, REFUSED_UNSENT, "HTTPS_PROXY"},
+    {"a password that is no UTF-8", {{"HTTPS_PROXY", "http://user:" SECRET "%E9@127.0.0.1:PORT"}}, TARGET,
+     REFUSED_UNSENT, "HTTPS_PROXY"},
+    {"a user that is no UTF-8", {{"HTTPS_PROXY", "http://us%E9r:" SECRET "@127.0.0.1:PORT"}}, TARGET, REFUSED_UNSENT,
+     "HTTPS_PROXY"},
 #endif
 
     {"NO_PROXY *", {{"HTTPS_PROXY", PROXY}, {"NO_PROXY", "*"}}, TARGET, PAST_THE_PROXY, NULL},
@@ -211,20 +215,39 @@ static void run_case(const proxy_case *one) {
 }
 
 #if !defined(_WIN32)
-/** The fixture speaks no SOCKS, so all it can show is that it was asked and that nothing went past it. */
-static void a_socks_proxy_is_asked_where_the_system_can_speak_to_it(void) {
-    http_fixture *proxy = http_fixture_start_proxy(HTTP_PROXY_REFUSES, NULL);
-    name_the_proxy("ALL_PROXY", "socks5h://user:" SECRET "@127.0.0.1:PORT", proxy);
+/**
+ * The greeting a SOCKS5 proxy hears: the version, a count and the ways to sign in the client offers. The fixture never
+ * answers it, so the fetch ends by its connect deadline.
+ */
+static void expect_socks_greeting(const char *value, const char *greeting, size_t greeting_length) {
+    http_fixture *proxy = http_fixture_start_proxy(HTTP_PROXY_KEEPS_SILENT, NULL);
+    name_the_proxy("ALL_PROXY", value, proxy);
     download_request request = limited_request_for(TARGET, NOT_TIMED_MILLISECONDS, 16);
     request.connect_milliseconds = ADDRESS_CONNECT_MILLISECONDS;
     download_answer answer = empty_answer();
     download_fetch_into_memory(&request, &answer);
     clear_proxy_environment();
-    CHECK(answer.outcome == DOWNLOAD_REFUSED || answer.outcome == DOWNLOAD_CUT_OFF);
-    CHECK(http_fixture_connections(proxy) > 0 && !answer.host_unresolved && !tells_a_secret(&answer));
+    CHECK(answer.outcome == DOWNLOAD_CUT_OFF && !answer.host_unresolved && !tells_a_secret(&answer));
     download_answer_release(&answer);
     free(http_fixture_stop(proxy));
+    size_t length;
+    const unsigned char *heard = http_fixture_tunnel_bytes(proxy, &length);
+    if (length != greeting_length || memcmp(heard, greeting, length) != 0) {
+        fprintf(stderr, "a SOCKS5 proxy heard %u bytes, offering %u ways to sign in:", (unsigned)length,
+                length > 1 ? (unsigned)heard[1] : 0);
+        for (size_t index = 2; index < length; index++) {
+            fprintf(stderr, " %u", (unsigned)heard[index]);
+        }
+        fprintf(stderr, "\n");
+        check_failures++;
+    }
     http_fixture_free(proxy);
+}
+
+/** 0 is no sign-in and 2 the user and password; 1 would be the user's own Kerberos sign-in. */
+static void a_socks_proxy_is_offered_no_sign_in_but_the_one_given(void) {
+    expect_socks_greeting("socks5h://user:" SECRET "@127.0.0.1:PORT", "\5\2\0\2", 4);
+    expect_socks_greeting("socks5h://127.0.0.1:PORT", "\5\1\0", 3);
 }
 #endif
 
@@ -393,7 +416,7 @@ int main(void) {
         run_case(&cases[index]);
     }
 #if !defined(_WIN32)
-    a_socks_proxy_is_asked_where_the_system_can_speak_to_it();
+    a_socks_proxy_is_offered_no_sign_in_but_the_one_given();
 #endif
     a_proxy_that_refuses_the_credentials_says_so_and_what_to_do();
     a_proxy_that_names_no_port_has_the_one_libcurl_takes();

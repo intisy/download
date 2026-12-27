@@ -108,6 +108,11 @@ char *download_environment_text(const char *name, int *out_of_memory) {
     return text;
 }
 
+/** @implNote WinHTTP takes a user and a password as UTF-16, which bytes that are no UTF-8 do not become. */
+int download_transport_takes_credential(const char *text) {
+    return text == NULL || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, NULL, 0) > 0;
+}
+
 /** @implNote WinHTTP speaks to an http proxy alone: neither SOCKS nor TLS to the proxy itself. */
 int download_transport_takes_proxy(const char *scheme) {
     return strcmp(scheme, "http") == 0;
@@ -577,8 +582,8 @@ static wait_end wait_until(hop_io *io, wait_limit limit, int connecting) {
  * Waits for the call in flight, bounded by the idle deadline, what is left of the overall one and, until the connection
  * stands, by `connect_deadline`, 0 for none.
  *
- * @implNote WinHTTP gives its own connect timeout to each address anew and none to a TLS handshake or a proxy's answer,
- * so it bounds no connection as a whole.
+ * @implNote WinHTTP's own connect timeout fires on a grid of four seconds and is not over a TLS handshake or a proxy's
+ * answer, so it bounds no connection as a whole.
  */
 static wait_end wait_for(hop_io *io, const transfer *state, ULONGLONG deadline, ULONGLONG connect_deadline) {
     DWORD idle = state->request.idle_milliseconds;

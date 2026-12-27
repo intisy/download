@@ -146,17 +146,17 @@ static int keep_first(char **slot, const char *value, size_t length) {
     return *slot != NULL;
 }
 
-static int parse_declared(transfer *state, const char *value, size_t length) {
-    int digits = length > 0 && length < 20 && strspn(value, "0123456789") >= length;
-    if (digits) {
-        uint64_t number = 0;
-        for (size_t index = 0; index < length; index++) {
-            number = number * 10 + (uint64_t)(value[index] - '0');
-        }
+static void parse_declared(transfer *state, const char *value, size_t length) {
+    int is_number = length > 0 && length < 20;
+    uint64_t number = 0;
+    for (size_t index = 0; is_number && index < length; index++) {
+        is_number = value[index] >= '0' && value[index] <= '9';
+        number = number * 10 + (uint64_t)(value[index] - '0');
+    }
+    if (is_number) {
         state->declared = number;
     }
-    state->declared_known = digits;
-    return 1;
+    state->declared_known = is_number;
 }
 
 /** Keeps the header wherever the answer has a place for it; 0 when memory ran out. */
@@ -169,7 +169,7 @@ static int keep_by_name(transfer *state, const char *name, size_t name_length, c
     } else if (names(name, name_length, "last-modified")) {
         kept = keep_first(&answer->last_modified, value, value_length);
     } else if (names(name, name_length, "content-length")) {
-        kept = parse_declared(state, value, value_length);
+        parse_declared(state, value, value_length);
     }
     for (size_t index = 0; kept && index < state->name_count; index++) {
         if (names(name, name_length, state->request.response_header_names[index])) {

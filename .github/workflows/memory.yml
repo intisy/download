@@ -1,0 +1,14 @@
+name: Memory
+
+on: [push]
+
+permissions:
+  contents: read
+
+jobs:
+  memory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash measure/run.sh

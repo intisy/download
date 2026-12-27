@@ -128,11 +128,20 @@ caller cares about: naula's rate-limit headers, `Retry-After` and a provider's q
 
 ## Every response header
 
-A stream's `header` hears every header of the final answer before `head`, for a caller that hands an answer on whole.
-A name sent more than once is heard once for each, in the order sent. The order of different names is not kept, since
+A stream's `header` hears every header of the final answer before `head`, for a caller that hands an answer on whole. A
+name sent more than once is heard once for each, in the order sent. The order of different names is not kept, since
 WinHTTP sorts them, nor is the case of a name. A value is the bytes the server sent, in whatever encoding, without the
-blanks around it. A 1xx, a followed redirect and a trailer are not heard. Neither a name nor a value
-holds a line end.
+blanks around it. A 1xx, a followed redirect and a trailer are not heard.
+
+**Some headers belong to the connection the library had and are not handed on to another**: `Connection` and every
+header it names, `Keep-Alive`, `Transfer-Encoding`, `Trailer`, `Upgrade` and every `Proxy-*`. They are heard, and
+leaving them out is the caller's, which knows where it hands the answer. `Content-Encoding` is handed on: the body is
+given as it came, never decoded.
+
+**An answer with a header HTTP does not allow is REFUSED**, whoever takes it and before any of it is heard: a name that
+is empty or holds anything but letters, digits and ``!#$%&'*+-.^_`|~``, a blank before the colon included, a control
+character other than a tab in a value, and a folded line that libcurl does not join. Handed on, such a header would say
+something else to whoever reads it next.
 
 **An answer's headers may take 64 KiB** (`DOWNLOAD_HEAD_LIMIT`), whoever takes the answer: a longer head is REFUSED
 before any of it is heard. Both stacks accept more or less by their version, so the library holds one limit itself.

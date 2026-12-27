@@ -16,11 +16,4 @@ int download_equal_ignoring_case(const char *text, size_t length, const char *wa
 
 int download_starts_with_ignoring_case(const char *text, const char *prefix);
 
-/**
- * Makes each line end inside the text a blank.
- *
- * @implNote libcurl hands on a header's lone carriage return, which would end the line for whoever writes it again.
- */
-void download_join_lines(char *text);
-
 #endif

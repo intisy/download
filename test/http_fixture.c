@@ -314,18 +314,18 @@ static int head_of(const http_route *route, char *text, size_t capacity) {
 }
 
 static void answer_with(http_fixture *fixture, fixture_socket connection, const http_route *route, const char *text,
-                        int head_alone) {
+                        size_t length, int head_alone) {
     if (head_alone) {
-        send_all(connection, text, strlen(text));
+        send_all(connection, text, length);
         return;
     }
     if (route->declared_length == HTTP_ROUTE_DRIP) {
-        drip(fixture, connection, text, strlen(text), route->stall_milliseconds);
+        drip(fixture, connection, text, length, route->stall_milliseconds);
         drip(fixture, connection, route->body == NULL ? "" : route->body, route->body_length,
              route->stall_milliseconds);
         return;
     }
-    if (!send_all(connection, text, strlen(text))) {
+    if (!send_all(connection, text, length)) {
         return;
     }
     if (route->declared_length == HTTP_ROUTE_CHUNKED) {
@@ -349,8 +349,11 @@ static void answer_route(http_fixture *fixture, fixture_socket connection, const
     size_t capacity = 1000 + (route->extra_headers == NULL ? 0 : strlen(route->extra_headers));
     char *text = malloc(capacity);
     if (text != NULL) {
-        head_of(route, text, capacity);
-        answer_with(fixture, connection, route, text, strncmp(head, "HEAD ", 5) == 0);
+        size_t length = (size_t)head_of(route, text, capacity);
+        for (char *zero = strchr(text, HTTP_ROUTE_NUL); zero != NULL; zero = strchr(zero + 1, HTTP_ROUTE_NUL)) {
+            *zero = 0;
+        }
+        answer_with(fixture, connection, route, text, length, strncmp(head, "HEAD ", 5) == 0);
     }
     free(text);
 }

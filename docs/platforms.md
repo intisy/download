@@ -211,9 +211,12 @@ Measured with WinHTTP of Windows 11 and libcurl 8.19.0 (2026-12-27):
   the page lacks ended the request as error 87. `WinHttpAddRequestHeadersEx` takes the bytes. On a Windows without it
   the bytes are given as that page's characters, and a header whose bytes do not come back the same is refused by its
   name.
-- **A lone carriage return inside a value**: WinHTTP refuses the answer (12152), libcurl hands it on, and a blank takes
-  its place. A blank between a name and its colon is dropped.
-- **A folded line** is joined by both. An older libcurl hands its rest on as a line of its own, which is left out.
+- **What breaks the rules of HTTP**: WinHTTP refuses by itself (12152) a name with a carriage return, a zero byte, a
+  blank or a letter past ASCII inside, an empty one, and a value with a control character. libcurl hands all of them on
+  but the zero byte, so the library holds the rule itself (`answer_head_test`). A blank between a name and
+  its colon WinHTTP takes away unseen, as RFC 9112 asks of a proxy, where libcurl's answer is refused.
+- **A folded line** is joined by both. A libcurl that does not join it hands its rest on as a line of its own, which
+  refuses the answer (a stand-in libcurl).
 - **WinHTTP refuses a head past 64 KiB** (12182), which answers as the library's own limit does. libcurl takes 100 KB in
   one line and 300 KB in all.
 

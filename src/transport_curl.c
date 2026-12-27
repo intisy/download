@@ -256,13 +256,10 @@ static int headers_end(hop *current) {
     return transfer_take_head(state);
 }
 
-static int keep_line(hop *current, const char *line, size_t length) {
-    const char *colon = memchr(line, ':', length);
-    if (colon == NULL) {
-        return 1;
-    }
-    size_t name_length = (size_t)(colon - line);
-    return transfer_keep_header(current->state, line, name_length, colon + 1, length - name_length - 1);
+static int take_line(hop *current, const char *line, size_t length) {
+    length -= length > 0 && line[length - 1] == '\n';
+    length -= length > 0 && line[length - 1] == '\r';
+    return transfer_take_header_line(current->state, line, length);
 }
 
 /**
@@ -286,7 +283,7 @@ static size_t take_header(char *line, size_t size, size_t count, void *context) 
         return headers_end(current) ? length : 0;
     }
     current->location_seen = current->location_seen || name_is(line, length, "location");
-    return keep_line(current, line, length) ? length : 0;
+    return take_line(current, line, length) ? length : 0;
 }
 
 static size_t take_body(char *bytes, size_t size, size_t count, void *context) {

@@ -136,14 +136,13 @@ static int names(const char *name, size_t length, const char *wanted) {
     return download_equal_ignoring_case(name, length, wanted);
 }
 
-/** The value without the blanks and line ends around it. */
+/** The value without the blanks around it. */
 static const char *trimmed(const char *value, size_t *length) {
     while (*length > 0 && (value[0] == ' ' || value[0] == '\t')) {
         value++;
         (*length)--;
     }
-    while (*length > 0 && (value[*length - 1] == ' ' || value[*length - 1] == '\t' || value[*length - 1] == '\r' ||
-                           value[*length - 1] == '\n')) {
+    while (*length > 0 && (value[*length - 1] == ' ' || value[*length - 1] == '\t')) {
         (*length)--;
     }
     return value;
@@ -155,9 +154,6 @@ static int keep_first(char **slot, const char *value, size_t length) {
         return 1;
     }
     *slot = download_copy_text(value, length);
-    if (*slot != NULL) {
-        download_join_lines(*slot);
-    }
     return *slot != NULL;
 }
 
@@ -199,29 +195,21 @@ static int fits_the_head(transfer *state, size_t name_length, size_t value_lengt
     return state->head_size <= DOWNLOAD_HEAD_LIMIT;
 }
 
-/** @implNote A libcurl that does not join a folded line hands on its rest alone, which begins with a blank. */
-static int is_rest_of_a_folded_line(const char *name) {
-    return *name == ' ' || *name == '\t';
-}
-
-int transfer_keep_header(transfer *state, const char *name, size_t name_length, const char *value,
-                         size_t value_length) {
-    value = trimmed(value, &value_length);
+int transfer_take_header_line(transfer *state, const char *line, size_t length) {
+    const char *colon = memchr(line, ':', length);
+    size_t name_length = colon == NULL ? 0 : (size_t)(colon - line);
+    size_t value_length = colon == NULL ? 0 : length - name_length - 1;
+    const char *value = trimmed(colon == NULL ? line : colon + 1, &value_length);
     if (!fits_the_head(state, name_length, value_length)) {
         state->stop = STOP_HEAD_TOO_LARGE;
-        return 0;
+    } else if (!download_header_is_allowed(line, name_length, value, value_length)) {
+        state->stop = STOP_HEADER_NOT_ALLOWED;
+    } else if (!keep_by_name(state, line, name_length, value, value_length) ||
+               (state->consumer.header != NULL &&
+                !download_headers_append(&state->headers, line, name_length, value, value_length))) {
+        state->stop = STOP_OUT_OF_MEMORY;
     }
-    if (name_length == 0 || is_rest_of_a_folded_line(name)) {
-        return 1;
-    }
-    name = trimmed(name, &name_length);
-    if (keep_by_name(state, name, name_length, value, value_length) &&
-        (state->consumer.header == NULL ||
-         download_headers_append(&state->headers, name, name_length, value, value_length))) {
-        return 1;
-    }
-    state->stop = STOP_OUT_OF_MEMORY;
-    return 0;
+    return state->stop == STOP_NONE;
 }
 
 int transfer_follows_redirects(const transfer *state) {
@@ -363,6 +351,10 @@ void transfer_settle_stopped(transfer *state) {
     case STOP_HEAD_TOO_LARGE:
         download_refuse(answer, "ask the server's operator to send fewer or shorter headers",
                         "%s answered with more than %u bytes of headers", state->shown_url, DOWNLOAD_HEAD_LIMIT);
+        break;
+    case STOP_HEADER_NOT_ALLOWED:
+        download_refuse(answer, "ask the server's operator to mend the headers it sends",
+                        "%s answered with a header HTTP does not allow", state->shown_url);
         break;
     case STOP_UNWRITABLE:
         answer->outcome = DOWNLOAD_UNWRITABLE;

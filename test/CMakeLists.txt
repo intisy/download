@@ -46,6 +46,7 @@ download_give_fake_curl(transport_test)
 download_test(stream_test download_test_hooks http_fixture.c)
 
 download_test(answer_head_test download_test_hooks http_fixture.c)
+download_give_fake_curl(answer_head_test)
 
 download_test(proxy_test download http_fixture.c)
 

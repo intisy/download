@@ -12,7 +12,7 @@ The library's sources. A request is checked in `request.c` before anything is se
 - [file_system_posix.c](../../../src/file_system_posix.c) - those operations on POSIX, the lock an flock so two threads exclude each other
 - [file_system_windows.c](../../../src/file_system_windows.c) - those operations on Windows over UTF-16 paths, the lock a LockFileEx
 - [headers.c](../../../src/headers.c) - the headers of an answer kept in the order they came until its consumer has heard them
-- [headers.h](../../../src/headers.h) - that list
+- [headers.h](../../../src/headers.h) - that list, and which headers HTTP allows
 - [hooks.h](../../../src/hooks.h) - the test hooks, compiled only into the test build of the library
 - [memory.c](../../../src/memory.c) - the one allocator, which overwrites each block before it frees it, and which the test build can make fail at any allocation
 - [memory_internal.h](../../../src/memory_internal.h) - the allocator, and the overwrite of what stands outside its blocks

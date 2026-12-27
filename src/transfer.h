@@ -14,6 +14,7 @@ typedef enum transfer_stop {
     STOP_NO_BODY,
     STOP_TOO_LARGE,
     STOP_HEAD_TOO_LARGE,
+    STOP_HEADER_NOT_ALLOWED,
     STOP_BY_SINK,
     STOP_UNWRITABLE,
     STOP_OUT_OF_MEMORY,
@@ -65,11 +66,14 @@ int transfer_start(transfer *state, const download_request *request, download_an
 void transfer_begin_response(transfer *state, long status);
 
 /**
- * Keeps one response header when it is a validator, a name the request asked for or the consumer hears them all; 0 with
- * the stop set when memory ran out or the head has grown past DOWNLOAD_HEAD_LIMIT.
+ * Takes one header line of a response, its line end left out, and keeps the header when it is a validator, a name the
+ * request asked for or the consumer hears them all; 0 with the stop set when memory ran out, the head has grown past
+ * DOWNLOAD_HEAD_LIMIT or HTTP does not allow the line.
+ *
+ * @implNote A libcurl that does not join a folded line hands on its rest as a line, which begins with a blank: no name
+ * does, so the answer is refused and the rest never dropped without a word.
  */
-int transfer_keep_header(transfer *state, const char *name, size_t name_length, const char *value,
-                         size_t value_length);
+int transfer_take_header_line(transfer *state, const char *line, size_t length);
 
 /** Whether a redirect is followed: only a GET's is, and not where the request wants it answered. */
 int transfer_follows_redirects(const transfer *state);

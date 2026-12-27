@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -111,19 +112,73 @@ static void a_value_past_ascii_keeps_its_bytes(unsigned short port) {
     expect_headers(port, "/bytes", "X-Wide=caf\xC3\xA9 \xE2\x82\xAC\nX-Narrow=caf\xE9\n");
 }
 
-static void blanks_around_a_name_and_a_value_are_dropped(unsigned short port) {
-    expect_headers(port, "/blanks", "X-Padded=a  b\nX-Before=c\n");
+static void blanks_around_a_value_are_dropped(unsigned short port) {
+    expect_headers(port, "/blanks", "X-Padded=a \t b\n");
 }
 
-/** WinHTTP refuses such an answer itself. */
-static void a_line_end_inside_a_value_is_a_blank(unsigned short port) {
-#if defined(_WIN32)
-    download_answer answer = stream_path(port, "/broken", 0);
-    CHECK(answer.outcome == DOWNLOAD_REFUSED && listener.headers == 0);
+static void expect_refused_unheard(const download_answer *answer, const char *what) {
+    if (answer->outcome != DOWNLOAD_REFUSED || listener.headers != 0 || listener.heads != 0) {
+        fprintf(stderr, "%s: outcome %d, %u headers heard: %s\n%s\n", what, (int)answer->outcome, listener.headers,
+                answer->detail, listener.text);
+        check_failures++;
+    }
+}
+
+/** Handed on as it is, such a header would say something else to whoever reads it next. */
+static void a_header_that_breaks_the_rules_of_http_is_refused(unsigned short port) {
+    static const char *const paths[] = {"/cr-in-name", "/nul-in-name", "/blank-in-name", "/no-name",
+                                        "/letter-in-name", "/cr-in-value", "/nul-in-value", "/control-in-value",
+                                        "/delete-in-value"};
+    for (size_t index = 0; index < sizeof paths / sizeof paths[0]; index++) {
+        download_answer answer = stream_path(port, paths[index], 0);
+        expect_refused_unheard(&answer, paths[index]);
+        download_answer_release(&answer);
+    }
+}
+
+#if !defined(_WIN32)
+static void a_blank_before_the_colon_is_refused(unsigned short port) {
+    download_answer answer = stream_path(port, "/blank-after-name", 0);
+    expect_refused_unheard(&answer, "/blank-after-name");
     download_answer_release(&answer);
+}
+
+/** The stand-in libcurl hands on each line as it came, as one older than 7.80 may. */
+static void a_folded_line_that_libcurl_does_not_join_is_refused(void) {
+    static const char *const urls[] = {"https://forge.invalid/folded", "https://forge.invalid/folded-with-a-colon",
+                                       "https://forge.invalid/nul-in-a-header"};
+    download_curl_use_library(DOWNLOAD_FAKE_CURL);
+    for (size_t index = 0; index < sizeof urls / sizeof urls[0]; index++) {
+        download_request request = request_for(urls[index], NOT_TIMED_MILLISECONDS);
+        download_answer answer = stream_of_size(&request, sizeof(download_stream));
+        expect_refused_unheard(&answer, urls[index]);
+        CHECK(strstr(answer.detail, "a header HTTP does not allow") != NULL && answer.fix != NULL);
+        download_answer_release(&answer);
+    }
+    download_curl_use_library(NULL);
+}
 #else
-    expect_headers(port, "/broken", "X-Broken=a X-Forged: b\n");
+/** WinHTTP takes the blank away before anyone sees it, as RFC 9112 asks of a proxy. */
+static void a_blank_before_the_colon_is_gone(unsigned short port) {
+    expect_headers(port, "/blank-after-name", "X-A=b\n");
+}
 #endif
+
+_Static_assert(offsetof(download_request, redirects_answered) >=
+                   offsetof(download_request, user_listed) + sizeof(void *),
+               "a member in the padding an older request ended with is read from a caller that never set it");
+
+/** The older request's size covers its padding, which holds anything. */
+static void a_request_of_the_shape_before_follows_a_redirect(unsigned short port) {
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", port, "/start");
+    download_request request = request_for(url, NOT_TIMED_MILLISECONDS);
+    memset((char *)&request + offsetof(download_request, user_listed) + sizeof request.user_listed, 0xA5,
+           sizeof request - offsetof(download_request, user_listed) - sizeof request.user_listed);
+    request.size = (uint32_t)(offsetof(download_request, user_listed) + sizeof(void *));
+    download_answer answer = stream_of_size(&request, sizeof(download_stream));
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED && listener.status == 200);
+    download_answer_release(&answer);
 }
 
 static void a_trailer_is_no_header(unsigned short port) {
@@ -227,8 +282,17 @@ static const http_route routes[] = {
     {"/repeats", 200, "Set-Cookie: a=1\r\nX-One: 1\r\nset-cookie: b=2\r\nX-Empty:\r\nX-One: 2\r\n", "ok", 2,
      THE_WHOLE_BODY},
     {"/bytes", 200, "X-Wide: caf\xC3\xA9 \xE2\x82\xAC\r\nX-Narrow: caf\xE9\r\n", "ok", 2, THE_WHOLE_BODY},
-    {"/blanks", 200, "X-Padded: \t a  b \t\r\nX-Before : c\r\n", "ok", 2, THE_WHOLE_BODY},
-    {"/broken", 200, "X-Broken: a\rX-Forged: b\r\n", "ok", 2, THE_WHOLE_BODY},
+    {"/blanks", 200, "X-Padded: \t a \t b \t\r\n", "ok", 2, THE_WHOLE_BODY},
+    {"/cr-in-name", 200, "X-A\rX-Forged: b\r\n", "ok", 2, THE_WHOLE_BODY},
+    {"/nul-in-name", 200, "X-A\x06X-Forged: b\r\n", "ok", 2, THE_WHOLE_BODY},
+    {"/blank-in-name", 200, "X-A X-B: b\r\n", "ok", 2, THE_WHOLE_BODY},
+    {"/blank-after-name", 200, "X-A : b\r\n", "ok", 2, THE_WHOLE_BODY},
+    {"/no-name", 200, ": b\r\n", "ok", 2, THE_WHOLE_BODY},
+    {"/letter-in-name", 200, "X-\xC3\xA9: b\r\n", "ok", 2, THE_WHOLE_BODY},
+    {"/cr-in-value", 200, "X-A: a\rX-Forged: b\r\n", "ok", 2, THE_WHOLE_BODY},
+    {"/nul-in-value", 200, "X-A: a\x06\x62\r\nX-B: b\r\n", "ok", 2, THE_WHOLE_BODY},
+    {"/control-in-value", 200, "X-A: a\x01\x62\r\n", "ok", 2, THE_WHOLE_BODY},
+    {"/delete-in-value", 200, "X-A: a\x7F\r\n", "ok", 2, THE_WHOLE_BODY},
     {"/trailed", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, 0, 0, trailed_parts, "X-Late: 1\r\n"},
     {"/fits", 200, fitting_value, "ok", 2, THE_WHOLE_BODY},
     {"/long", 200, long_value, "ok", 2, THE_WHOLE_BODY},
@@ -256,8 +320,15 @@ static void run_every_test(http_fixture *server) {
     a_value_past_ascii_keeps_its_bytes(port);
     download_windows_refuse_wire_headers(0);
 #endif
-    blanks_around_a_name_and_a_value_are_dropped(port);
-    a_line_end_inside_a_value_is_a_blank(port);
+    blanks_around_a_value_are_dropped(port);
+    a_header_that_breaks_the_rules_of_http_is_refused(port);
+#if !defined(_WIN32)
+    a_blank_before_the_colon_is_refused(port);
+    a_folded_line_that_libcurl_does_not_join_is_refused();
+#else
+    a_blank_before_the_colon_is_gone(port);
+#endif
+    a_request_of_the_shape_before_follows_a_redirect(port);
     a_trailer_is_no_header(port);
     a_head_past_the_limit_is_refused_unheard(port);
     a_head_within_the_limit_is_heard_whole(port);

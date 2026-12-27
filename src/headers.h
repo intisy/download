@@ -22,4 +22,10 @@ int download_headers_append(header_list *list, const char *name, size_t name_len
 
 void download_headers_release(header_list *list);
 
+/**
+ * Whether HTTP allows the header: a name of the characters it takes there, at least one, and a value without a control
+ * character other than a tab.
+ */
+int download_header_is_allowed(const char *name, size_t name_length, const char *value, size_t value_length);
+
 #endif

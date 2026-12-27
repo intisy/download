@@ -384,25 +384,25 @@ static long status_of(HINTERNET handle) {
     return known ? (long)status : 0;
 }
 
-/** The answer's head as `form` hands it out, ending in a zero of any width; NULL when it does not. */
-static void *query_head(HINTERNET handle, DWORD form, int *out_of_memory) {
-    DWORD size = 0;
-    WinHttpQueryHeaders(handle, WINHTTP_QUERY_RAW_HEADERS_CRLF | form, WINHTTP_HEADER_NAME_BY_INDEX, NULL, &size,
+/** The answer's head as `form` hands it out, a zero of any width behind its *size bytes; NULL when it does not. */
+static void *query_head(HINTERNET handle, DWORD form, DWORD *size, int *out_of_memory) {
+    *size = 0;
+    WinHttpQueryHeaders(handle, WINHTTP_QUERY_RAW_HEADERS_CRLF | form, WINHTTP_HEADER_NAME_BY_INDEX, NULL, size,
                         WINHTTP_NO_HEADER_INDEX);
-    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || size == 0) {
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || *size == 0) {
         return NULL;
     }
-    char *head = download_allocate(size + sizeof(wchar_t));
+    char *head = download_allocate(*size + sizeof(wchar_t));
     if (head == NULL) {
         *out_of_memory = 1;
         return NULL;
     }
-    if (!WinHttpQueryHeaders(handle, WINHTTP_QUERY_RAW_HEADERS_CRLF | form, WINHTTP_HEADER_NAME_BY_INDEX, head, &size,
+    if (!WinHttpQueryHeaders(handle, WINHTTP_QUERY_RAW_HEADERS_CRLF | form, WINHTTP_HEADER_NAME_BY_INDEX, head, size,
                              WINHTTP_NO_HEADER_INDEX)) {
         download_release(head);
         return NULL;
     }
-    memset(head + size, 0, sizeof(wchar_t));
+    memset(head + *size, 0, sizeof(wchar_t));
     return head;
 }
 
@@ -427,42 +427,63 @@ static wchar_t *from_code_page(const char *bytes) {
     return wide;
 }
 
+/** The head read as text and written back in the machine's code page, its length in *length. */
+static char *code_page_head(HINTERNET handle, size_t *length, int *out_of_memory) {
+    DWORD size = 0;
+    wchar_t *wide = query_head(handle, 0, &size, out_of_memory);
+    if (wide == NULL) {
+        return NULL;
+    }
+    size_t letters = size / sizeof(wchar_t);
+    for (size_t index = 0; index < letters; index++) {
+        wide[index] = wide[index] == 0 ? L'\x01' : wide[index];
+    }
+    char *bytes = to_code_page(wide);
+    *out_of_memory = bytes == NULL;
+    *length = bytes == NULL ? 0 : strlen(bytes);
+    download_release(wide);
+    return bytes;
+}
+
 /**
- * Every header line of the answer as the bytes sent, the status line first; NULL with *out_of_memory set when memory
- * ran out.
+ * The answer's head as the bytes sent, the status line first, its length in *length; NULL with *out_of_memory set when
+ * memory ran out.
  *
  * @implNote An older Windows does not know the form that hands out the bytes, and answers it with an error or as wide
  * characters, whose second byte is a zero.
  */
-static char *raw_headers(HINTERNET handle, int *out_of_memory) {
-    char *sent = is_wire_header_refused() ? NULL : query_head(handle, WINHTTP_QUERY_FLAG_WIRE_ENCODING, out_of_memory);
+static char *raw_headers(HINTERNET handle, size_t *length, int *out_of_memory) {
+    DWORD size = 0;
+    char *sent = is_wire_header_refused()
+                     ? NULL
+                     : query_head(handle, WINHTTP_QUERY_FLAG_WIRE_ENCODING, &size, out_of_memory);
     if (*out_of_memory || (sent != NULL && sent[1] != 0)) {
+        *length = size;
         return sent;
     }
     download_release(sent);
-    wchar_t *wide = query_head(handle, 0, out_of_memory);
-    if (wide == NULL) {
-        return NULL;
+    return code_page_head(handle, length, out_of_memory);
+}
+
+/** The end of the line at `line`, which is `end` where no line end follows. */
+static const char *line_end(const char *line, const char *end) {
+    const char *at = line;
+    while (at < end && !(at[0] == '\r' && at + 1 < end && at[1] == '\n')) {
+        at++;
     }
-    sent = to_code_page(wide);
-    *out_of_memory = sent == NULL;
-    download_release(wide);
-    return sent;
+    return at;
 }
 
 /** Feeds each header line after the status line to the transfer; 0 with the stop set when it takes no more. */
-static int keep_headers(transfer *state, const char *text) {
-    const char *line = strstr(text, "\r\n");
-    while (line != NULL && line[2] != 0) {
-        line += 2;
-        const char *end = strstr(line, "\r\n");
-        size_t length = end == NULL ? strlen(line) : (size_t)(end - line);
-        const char *colon = memchr(line, ':', length);
-        size_t name_length = colon == NULL ? 0 : (size_t)(colon - line);
-        if (colon != NULL && !transfer_keep_header(state, line, name_length, colon + 1, length - name_length - 1)) {
+static int take_header_lines(transfer *state, const char *head, size_t length) {
+    const char *end = head + length;
+    const char *line = line_end(head, end) + 2;
+    while (line < end) {
+        const char *next = line_end(line, end);
+        if (next > line && !transfer_take_header_line(state, line, (size_t)(next - line))) {
             return 0;
         }
-        line = end;
+        line = next + 2;
     }
     return 1;
 }
@@ -968,18 +989,18 @@ static int read_head(transfer *state, hop *current) {
         return 0;
     }
     int out_of_memory = 0;
-    if (is_redirect(status) && transfer_follows_redirects(state)) {
+    size_t length = 0;
+    transfer_begin_response(state, status);
+    char *head = raw_headers(current->handle, &length, &out_of_memory);
+    int is_taken = head == NULL || take_header_lines(state, head, length);
+    download_release(head);
+    if (!is_taken) {
+        transfer_settle_stopped(state);
+        return 0;
+    }
+    if (!out_of_memory && is_redirect(status) && transfer_follows_redirects(state)) {
         current->next = redirect_target(current->handle, current->parts->wide_url, &out_of_memory);
         current->redirected = 1;
-    } else {
-        transfer_begin_response(state, status);
-        char *text = raw_headers(current->handle, &out_of_memory);
-        int is_kept = text == NULL || keep_headers(state, text);
-        download_release(text);
-        if (!is_kept) {
-            transfer_settle_stopped(state);
-            return 0;
-        }
     }
     if (out_of_memory) {
         download_release(current->next);

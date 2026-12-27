@@ -17,6 +17,8 @@
  * "/resolved-elsewhere" or "/resolved-here" first asks the caller's socket function for a socket to 192.0.2.7 or to
  * 127.0.0.1, as a libcurl whose resolver answered that address does, and fails to connect when it gives none. One of a
  * version before 7.55 knows no CURLOPT_SOCKS5_AUTH.
+ * A url ending in "/folded" or "/folded-with-a-colon" is answered with a header in two lines, handed on one by one, and
+ * one ending in "/nul-in-a-header" with a zero byte in a value.
  */
 
 typedef size_t (*data_function)(char *, size_t, size_t, void *);
@@ -136,6 +138,20 @@ static int ends_with(const char *text, const char *ending) {
     return length >= ending_length && strcmp(text + length - ending_length, ending) == 0;
 }
 
+/** The header a url asks for by its ending, line by line. */
+static int send_asked_header(fake_handle *handle) {
+    if (ends_with(handle->url, "/folded")) {
+        return send_header(handle, "X-Folded: a\r\n") && send_header(handle, " rest\r\n");
+    }
+    if (ends_with(handle->url, "/folded-with-a-colon")) {
+        return send_header(handle, "X-Folded: a\r\n") && send_header(handle, " X-Forged: b\r\n");
+    }
+    char with_nul[] = "X-A: a\0b\r\n";
+    size_t length = sizeof with_nul - 1;
+    return !ends_with(handle->url, "/nul-in-a-header") ||
+           handle->header_function(with_nul, 1, length, handle->header_data) == length;
+}
+
 /** Whether the caller's socket function gives a socket to `address`; one that set none gets libcurl's own. */
 static int connects_to(const fake_handle *handle, const char *address) {
     struct curl_sockaddr resolved;
@@ -168,7 +184,7 @@ int curl_easy_perform(void *curl) {
     char body[] = "nope!";
     int headers_taken = refused ? send_header(handle, "HTTP/2 401 \r\n") && send_header(handle, "content-length: 5\r\n")
                                 : send_header(handle, "HTTP/2 200 \r\n");
-    if (!headers_taken || !send_header(handle, "\r\n")) {
+    if (!headers_taken || !send_asked_header(handle) || !send_header(handle, "\r\n")) {
         return RECEIVE_ERROR;
     }
     return handle->body_function(body, 1, 5, handle->body_data) == 5 ? 0 : RECEIVE_ERROR;

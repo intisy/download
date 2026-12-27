@@ -96,7 +96,7 @@ is TLS 1.3 to a server on the same PC, in a build made for the measurement that 
 | what | WinHTTP, http | WinHTTP, https | libcurl 8.5.0, http |
 |---|---|---|---|
 | the url | kept | kept | kept |
-| a redirect's target | kept | not measured | kept |
+| a redirect's target | kept | kept | kept |
 | request header lines, the authorization included | kept | kept | kept |
 | the body sent | not found | not found | kept |
 | header lines answered, asked for or not | kept | kept | kept |

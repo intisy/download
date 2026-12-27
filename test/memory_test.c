@@ -48,6 +48,13 @@ static download_verdict take_nothing(void *context, const uint8_t *bytes, size_t
     return DOWNLOAD_CONTINUE;
 }
 
+static download_verdict take_no_header(void *context, const char *name, const char *value) {
+    (void)context;
+    (void)name;
+    (void)value;
+    return DOWNLOAD_CONTINUE;
+}
+
 static void fetch_one_way(fetch_way way, const download_request *request, uint64_t attempt, download_answer *answer,
                           char **path) {
     char place[1200];
@@ -60,7 +67,7 @@ static void fetch_one_way(fetch_way way, const download_request *request, uint64
         snprintf(place, sizeof place, "%s/store-%llu", folder, (unsigned long long)attempt);
         download_store_fetch(place, request, body_sha256, 1000, answer, path);
     } else {
-        download_stream stream = {sizeof stream, NULL, NULL, take_nothing, NULL};
+        download_stream stream = {sizeof stream, NULL, NULL, take_nothing, NULL, take_no_header};
         download_fetch_streamed(request, &stream, answer);
     }
 }

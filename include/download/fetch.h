@@ -20,6 +20,8 @@ extern "C" {
 
 /** Room for the longest detail whole: two urls as a detail tells them, 1024 bytes each, and what is said of them. */
 #define DOWNLOAD_DETAIL_SIZE 2304
+/** The most an answer's headers may take, each counted as its name, its value and 4 bytes; a longer head is REFUSED. */
+#define DOWNLOAD_HEAD_LIMIT 65536u
 #define DOWNLOAD_NETWORK_FIX "check the network, then try again"
 #define DOWNLOAD_PUBLISHED_FIX "check that the server still publishes this url"
 
@@ -45,7 +47,8 @@ extern "C" {
  * every url this request names, or its `hop_check` allows, that is plain http to an address of the private network
  * (download_travels_in_clear in origin.h). Such a url is refused without it, and a redirect to one without a
  * `hop_check` is too, unless it stays at the url's own origin; it is sent straight there, past any proxy, and never
- * through a named one.
+ * through a named one. `redirects_answered`, appended after it, is 1 when a GET's redirect is to be the final answer,
+ * as any other method's always is: nothing is followed and `hop_check` is not asked.
  *
  * @implNote A request whose method is not GET is never redirected: a 3xx answers STATUS, so a body is never sent to an
  * address the caller did not name. `authorization` and `secret_header_lines` reach only the scheme, host and port the
@@ -84,6 +87,7 @@ typedef struct download_request {
     download_hop_check hop_check;
     void *hop_context;
     int user_listed;
+    int redirects_answered;
 } download_request;
 
 typedef enum download_outcome {
@@ -160,6 +164,9 @@ typedef enum download_verdict {
  * Where a streamed answer goes. `head` hears the final status and the asked headers' values once, before any byte;
  * `bytes` each chunk in order as it arrives, of any final status; `end` the settled answer, once, whatever ended the
  * transfer, before download_fetch_streamed returns. A callback answering STOP ends the transfer as STOPPED_BY_SINK.
+ * `header`, appended after `end`, hears every header of the final answer before `head`, one call each, the repeats of a
+ * name in the order sent: the name in any case, the value's bytes as sent without the blanks around them. Both live for
+ * the call only.
  * `size` is the caller's; members appended later are read only when it covers them.
  */
 typedef struct download_stream {
@@ -168,6 +175,7 @@ typedef struct download_stream {
     download_verdict (*head)(void *context, long status, const char *const *header_values, size_t header_count);
     download_verdict (*bytes)(void *context, const uint8_t *bytes, size_t length);
     void (*end)(void *context, const download_answer *answer);
+    download_verdict (*header)(void *context, const char *name, const char *value);
 } download_stream;
 
 /** Streams the answer to `stream` as it arrives, holding no more of it than one chunk. */

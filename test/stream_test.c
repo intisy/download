@@ -65,7 +65,7 @@ static void fetch_nested(heard *listener) {
     download_request request = request_for(listener->nested_url, NOT_TIMED_MILLISECONDS);
     request.cancel = listener->nested_token;
     download_answer answer = empty_answer();
-    download_stream stream = {sizeof stream, NULL, NULL, NULL, NULL};
+    download_stream stream = {sizeof stream, NULL, NULL, NULL, NULL, NULL};
     download_fetch_streamed(&request, &stream, &answer);
     listener->nested_outcome = answer.outcome;
     download_answer_release(&answer);
@@ -96,7 +96,7 @@ static void hear_end(void *context, const download_answer *answer) {
 }
 
 static download_answer stream_into(heard *listener, const download_request *request) {
-    download_stream stream = {sizeof stream, listener, hear_head, hear_bytes, hear_end};
+    download_stream stream = {sizeof stream, listener, hear_head, hear_bytes, hear_end, NULL};
     download_answer answer = empty_answer();
     download_fetch_streamed(request, &stream, &answer);
     return answer;

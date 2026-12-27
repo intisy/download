@@ -252,7 +252,7 @@ void download_fetch_into_file(const download_request *request, const char *desti
         download_release(partial.path);
         return;
     }
-    transfer_consumer consumer = {&partial, 0, NULL, write_bytes};
+    transfer_consumer consumer = {&partial, 0, NULL, write_bytes, NULL};
     download_run(request, answer, &consumer);
     settle(request, &partial, destination, sha256, answer);
 }

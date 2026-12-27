@@ -26,3 +26,9 @@ int download_starts_with_ignoring_case(const char *text, const char *prefix) {
     }
     return 1;
 }
+
+void download_join_lines(char *text) {
+    for (char *at = strpbrk(text, "\r\n"); at != NULL; at = strpbrk(at, "\r\n")) {
+        *at = ' ';
+    }
+}

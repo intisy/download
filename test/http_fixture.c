@@ -313,20 +313,9 @@ static int head_of(const http_route *route, char *text, size_t capacity) {
     return length + snprintf(text + length, capacity - (size_t)length, "\r\n");
 }
 
-static void answer_route(http_fixture *fixture, fixture_socket connection, const http_route *route, const char *head) {
-    char text[4096];
-    if (header_equals(head, "If-None-Match", route->etag) ||
-        header_equals(head, "If-Modified-Since", route->last_modified)) {
-        answer_text(connection, "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n");
-        return;
-    }
-    int streams = route->declared_length == HTTP_ROUTE_DRIP || route->declared_length == HTTP_ROUTE_CHUNKED;
-    if (route->stall_milliseconds > 0 && !streams &&
-        !pause_while_connected(fixture, connection, route->stall_milliseconds)) {
-        return;
-    }
-    head_of(route, text, sizeof text);
-    if (strncmp(head, "HEAD ", 5) == 0) {
+static void answer_with(http_fixture *fixture, fixture_socket connection, const http_route *route, const char *text,
+                        int head_alone) {
+    if (head_alone) {
         send_all(connection, text, strlen(text));
         return;
     }
@@ -344,6 +333,26 @@ static void answer_route(http_fixture *fixture, fixture_socket connection, const
         return;
     }
     send_all(connection, route->body == NULL ? "" : route->body, route->body_length);
+}
+
+static void answer_route(http_fixture *fixture, fixture_socket connection, const http_route *route, const char *head) {
+    if (header_equals(head, "If-None-Match", route->etag) ||
+        header_equals(head, "If-Modified-Since", route->last_modified)) {
+        answer_text(connection, "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n");
+        return;
+    }
+    int streams = route->declared_length == HTTP_ROUTE_DRIP || route->declared_length == HTTP_ROUTE_CHUNKED;
+    if (route->stall_milliseconds > 0 && !streams &&
+        !pause_while_connected(fixture, connection, route->stall_milliseconds)) {
+        return;
+    }
+    size_t capacity = 1000 + (route->extra_headers == NULL ? 0 : strlen(route->extra_headers));
+    char *text = malloc(capacity);
+    if (text != NULL) {
+        head_of(route, text, capacity);
+        answer_with(fixture, connection, route, text, strncmp(head, "HEAD ", 5) == 0);
+    }
+    free(text);
 }
 
 /** Records whatever the client sends into a tunnel until it stops sending or closes. */

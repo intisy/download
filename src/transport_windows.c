@@ -259,6 +259,16 @@ static int is_fast_fallback_refused(void) {
     return fast_fallback_refused;
 }
 
+static int wire_headers_refused;
+
+void download_windows_refuse_wire_headers(int refused) {
+    wire_headers_refused = refused;
+}
+
+static int is_wire_header_refused(void) {
+    return wire_headers_refused;
+}
+
 static int refused_sign_in_options;
 
 void download_windows_refuse_sign_in_options(int count) {
@@ -284,6 +294,10 @@ static int resolve_as_told(HINTERNET request) {
 }
 
 static int is_fast_fallback_refused(void) {
+    return 0;
+}
+
+static int is_wire_header_refused(void) {
     return 0;
 }
 
@@ -359,31 +373,62 @@ static long status_of(HINTERNET handle) {
     return known ? (long)status : 0;
 }
 
-/** Every header line of the answer in UTF-8, the status line first; NULL with *out_of_memory set when memory ran out. */
-static char *raw_headers(HINTERNET handle, int *out_of_memory) {
+/** The answer's head as `form` hands it out, ending in a zero of any width; NULL when it does not. */
+static void *query_head(HINTERNET handle, DWORD form, int *out_of_memory) {
     DWORD size = 0;
-    WinHttpQueryHeaders(handle, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, NULL, &size,
+    WinHttpQueryHeaders(handle, WINHTTP_QUERY_RAW_HEADERS_CRLF | form, WINHTTP_HEADER_NAME_BY_INDEX, NULL, &size,
                         WINHTTP_NO_HEADER_INDEX);
     if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || size == 0) {
         return NULL;
     }
-    wchar_t *wide = download_allocate(size + sizeof(wchar_t));
-    if (wide == NULL) {
+    char *head = download_allocate(size + sizeof(wchar_t));
+    if (head == NULL) {
         *out_of_memory = 1;
         return NULL;
     }
-    char *text = NULL;
-    if (WinHttpQueryHeaders(handle, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, wide, &size,
-                            WINHTTP_NO_HEADER_INDEX)) {
-        wide[size / sizeof(wchar_t)] = 0;
-        text = to_utf8(wide);
-        *out_of_memory = text == NULL;
+    if (!WinHttpQueryHeaders(handle, WINHTTP_QUERY_RAW_HEADERS_CRLF | form, WINHTTP_HEADER_NAME_BY_INDEX, head, &size,
+                             WINHTTP_NO_HEADER_INDEX)) {
+        download_release(head);
+        return NULL;
     }
-    download_release(wide);
-    return text;
+    memset(head + size, 0, sizeof(wchar_t));
+    return head;
 }
 
-/** Feeds each header line after the status line to the transfer; 0 when memory ran out. */
+/** The bytes the server sent, which WinHTTP read in this machine's code page. */
+static char *to_sent_bytes(const wchar_t *wide) {
+    int size = WideCharToMultiByte(CP_ACP, 0, wide, -1, NULL, 0, NULL, NULL);
+    char *bytes = size > 0 ? download_allocate((size_t)size) : NULL;
+    if (bytes != NULL) {
+        WideCharToMultiByte(CP_ACP, 0, wide, -1, bytes, size, NULL, NULL);
+    }
+    return bytes;
+}
+
+/**
+ * Every header line of the answer as the bytes sent, the status line first; NULL with *out_of_memory set when memory
+ * ran out.
+ *
+ * @implNote An older Windows does not know the form that hands out the bytes, and answers it with an error or as wide
+ * characters, whose second byte is a zero.
+ */
+static char *raw_headers(HINTERNET handle, int *out_of_memory) {
+    char *sent = is_wire_header_refused() ? NULL : query_head(handle, WINHTTP_QUERY_FLAG_WIRE_ENCODING, out_of_memory);
+    if (*out_of_memory || (sent != NULL && sent[1] != 0)) {
+        return sent;
+    }
+    download_release(sent);
+    wchar_t *wide = query_head(handle, 0, out_of_memory);
+    if (wide == NULL) {
+        return NULL;
+    }
+    sent = to_sent_bytes(wide);
+    *out_of_memory = sent == NULL;
+    download_release(wide);
+    return sent;
+}
+
+/** Feeds each header line after the status line to the transfer; 0 with the stop set when it takes no more. */
 static int keep_headers(transfer *state, const char *text) {
     const char *line = strstr(text, "\r\n");
     while (line != NULL && line[2] != 0) {
@@ -404,6 +449,11 @@ static int keep_headers(transfer *state, const char *text) {
 static void refuse_error(transfer *state, const hop_proxy *proxy, DWORD error) {
     char reason[48];
     snprintf(reason, sizeof reason, "WinHTTP error %lu", (unsigned long)error);
+    if (error == ERROR_WINHTTP_HEADER_SIZE_OVERFLOW) {
+        state->stop = STOP_HEAD_TOO_LARGE;
+        transfer_settle_stopped(state);
+        return;
+    }
     download_refuse_unfetched(state, proxy, reason);
     if (error == ERROR_WINHTTP_NAME_NOT_RESOLVED && proxy->way != PROXY_NAMED) {
         download_mark_host_unresolved(state->answer);
@@ -788,7 +838,7 @@ static int came_over_tls(const hop *current) {
     return 1;
 }
 
-/** Reads the head of the answer just received; 0 with the answer settled when it is not the target's or memory ran out. */
+/** Reads the head of the answer just received; 0 with the answer settled when it is not the target's or not kept. */
 static int read_head(transfer *state, hop *current) {
     long status = status_of(current->handle);
     if (!came_over_tls(current)) {
@@ -802,8 +852,12 @@ static int read_head(transfer *state, hop *current) {
     } else {
         transfer_begin_response(state, status);
         char *text = raw_headers(current->handle, &out_of_memory);
-        out_of_memory = out_of_memory || (text != NULL && !keep_headers(state, text));
+        int is_kept = text == NULL || keep_headers(state, text);
         download_release(text);
+        if (!is_kept) {
+            transfer_settle_stopped(state);
+            return 0;
+        }
     }
     if (out_of_memory) {
         download_release(current->next);

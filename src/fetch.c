@@ -92,7 +92,7 @@ static int sets_a_holdable_limit(const download_request *request) {
 void download_fetch_into_memory(const download_request *request, download_answer *answer) {
     int limited = sets_a_holdable_limit(request);
     memory_body body = {answer, limited ? request->byte_limit : 0, 0, 0};
-    transfer_consumer consumer = {&body, 0, memory_head, memory_bytes};
+    transfer_consumer consumer = {&body, 0, memory_head, memory_bytes, NULL};
     if (!limited) {
         transfer state;
         if (transfer_start(&state, request, answer, &consumer)) {
@@ -127,6 +127,11 @@ static transfer_stop stream_bytes(void *context, const uint8_t *bytes, size_t le
     return stream->bytes(stream->context, bytes, length) == DOWNLOAD_CONTINUE ? STOP_NONE : STOP_BY_SINK;
 }
 
+static transfer_stop stream_header(void *context, const char *name, const char *value) {
+    const download_stream *stream = context;
+    return stream->header(stream->context, name, value) == DOWNLOAD_CONTINUE ? STOP_NONE : STOP_BY_SINK;
+}
+
 /** Reads a stream of any shape from its first one on: the members its size covers, and the ones appended since, zero. */
 static int read_stream(const download_stream *stream, download_stream *full) {
     memset(full, 0, sizeof *full);
@@ -141,7 +146,7 @@ void download_fetch_streamed(const download_request *request, const download_str
                              download_answer *answer) {
     download_stream full;
     int usable = read_stream(stream, &full);
-    transfer_consumer consumer = {&full, 1, stream_head, stream_bytes};
+    transfer_consumer consumer = {&full, 1, stream_head, stream_bytes, full.header == NULL ? NULL : stream_header};
     if (!usable) {
         transfer state;
         if (transfer_start(&state, request, answer, &consumer)) {

@@ -58,6 +58,9 @@ void download_windows_wake_late(int late);
 /** Makes WinHTTP seem to refuse to go over to IPv4 early, as an older Windows does; 0 restores it. */
 void download_windows_refuse_fast_fallback(int refused);
 
+/** Makes WinHTTP seem to know no way to hand out a header's own bytes, as an older Windows does; 0 restores it. */
+void download_windows_refuse_wire_headers(int refused);
+
 /**
  * Makes WinHTTP seem to refuse the first `count` options that withhold the Windows user's sign-in, as an older Windows
  * may refuse the first; 0 restores them.

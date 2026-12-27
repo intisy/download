@@ -128,6 +128,8 @@ void transfer_begin_response(transfer *state, long status) {
     download_release(answer->last_modified);
     answer->etag = NULL;
     answer->last_modified = NULL;
+    download_headers_release(&state->headers);
+    state->head_size = 0;
 }
 
 static int names(const char *name, size_t length, const char *wanted) {
@@ -153,6 +155,9 @@ static int keep_first(char **slot, const char *value, size_t length) {
         return 1;
     }
     *slot = download_copy_text(value, length);
+    if (*slot != NULL) {
+        download_join_lines(*slot);
+    }
     return *slot != NULL;
 }
 
@@ -169,10 +174,10 @@ static int parse_declared(transfer *state, const char *value, size_t length) {
     return 1;
 }
 
-int transfer_keep_header(transfer *state, const char *name, size_t name_length, const char *value,
-                         size_t value_length) {
+/** Keeps the header wherever the answer has a place for it; 0 when memory ran out. */
+static int keep_by_name(transfer *state, const char *name, size_t name_length, const char *value,
+                        size_t value_length) {
     download_answer *answer = state->answer;
-    value = trimmed(value, &value_length);
     int kept = 1;
     if (names(name, name_length, "etag")) {
         kept = keep_first(&answer->etag, value, value_length);
@@ -189,8 +194,38 @@ int transfer_keep_header(transfer *state, const char *name, size_t name_length, 
     return kept;
 }
 
+static int fits_the_head(transfer *state, size_t name_length, size_t value_length) {
+    state->head_size += name_length + value_length + strlen(": \r\n");
+    return state->head_size <= DOWNLOAD_HEAD_LIMIT;
+}
+
+/** @implNote A libcurl that does not join a folded line hands on its rest alone, which begins with a blank. */
+static int is_rest_of_a_folded_line(const char *name) {
+    return *name == ' ' || *name == '\t';
+}
+
+int transfer_keep_header(transfer *state, const char *name, size_t name_length, const char *value,
+                         size_t value_length) {
+    value = trimmed(value, &value_length);
+    if (!fits_the_head(state, name_length, value_length)) {
+        state->stop = STOP_HEAD_TOO_LARGE;
+        return 0;
+    }
+    if (name_length == 0 || is_rest_of_a_folded_line(name)) {
+        return 1;
+    }
+    name = trimmed(name, &name_length);
+    if (keep_by_name(state, name, name_length, value, value_length) &&
+        (state->consumer.header == NULL ||
+         download_headers_append(&state->headers, name, name_length, value, value_length))) {
+        return 1;
+    }
+    state->stop = STOP_OUT_OF_MEMORY;
+    return 0;
+}
+
 int transfer_follows_redirects(const transfer *state) {
-    return strcmp(download_request_method(&state->request), "GET") == 0;
+    return download_request_is_get(&state->request) && !state->request.redirects_answered;
 }
 
 static int is_success(long status) {
@@ -201,17 +236,29 @@ static int passes_limit(const transfer *state, uint64_t total) {
     return state->request.limited && total > state->request.byte_limit;
 }
 
+/** Hands every header to the consumer and drops them, since the body may take an hour. */
+static transfer_stop tell_headers(transfer *state) {
+    transfer_stop heard = STOP_NONE;
+    for (const kept_header *header = state->headers.first; header != NULL && heard == STOP_NONE;
+         header = header->next) {
+        heard = state->consumer.header(state->consumer.context, header->name, header->value);
+    }
+    download_headers_release(&state->headers);
+    return heard;
+}
+
 static transfer_stop judge_head(transfer *state) {
     int wants_body = state->status != 304 && !download_request_is_head(&state->request) &&
                      (is_success(state->status) || state->consumer.takes_every_status);
     if (wants_body && state->declared_known && passes_limit(state, state->declared)) {
         return STOP_TOO_LARGE;
     }
-    transfer_stop heard = state->consumer.head == NULL
-                              ? STOP_NONE
-                              : state->consumer.head(state->consumer.context, state->status,
-                                                     (const char *const *)state->answer->header_values,
-                                                     state->name_count, state->declared_known, state->declared);
+    transfer_stop heard = tell_headers(state);
+    if (heard == STOP_NONE && state->consumer.head != NULL) {
+        heard = state->consumer.head(state->consumer.context, state->status,
+                                     (const char *const *)state->answer->header_values, state->name_count,
+                                     state->declared_known, state->declared);
+    }
     if (heard != STOP_NONE) {
         return heard;
     }
@@ -313,6 +360,10 @@ void transfer_settle_stopped(transfer *state) {
     case STOP_TOO_LARGE:
         settle_too_large(state);
         break;
+    case STOP_HEAD_TOO_LARGE:
+        download_refuse(answer, "ask the server's operator to send fewer or shorter headers",
+                        "%s answered with more than %u bytes of headers", state->shown_url, DOWNLOAD_HEAD_LIMIT);
+        break;
     case STOP_UNWRITABLE:
         answer->outcome = DOWNLOAD_UNWRITABLE;
         snprintf(answer->detail, sizeof answer->detail, "the body of %s could not be written", state->shown_url);
@@ -337,6 +388,7 @@ void transfer_settle_stopped(transfer *state) {
 
 void transfer_finish(transfer *state) {
     download_answer *answer = state->answer;
+    download_headers_release(&state->headers);
     answer->bytes = state->bytes;
     download_sha256_hex(&state->hash, answer->sha256);
     download_overwrite(&state->hash, sizeof state->hash);

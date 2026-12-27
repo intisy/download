@@ -196,6 +196,22 @@ that certificate trusted by the system.
   copy it lets the caller reach, and they are overwritten.
 - So a process that must hold no trace of an answer ends once it has used it.
 
+## An answer's headers
+
+Measured with WinHTTP of Windows 11 and libcurl 8.19.0 (2026-12-27):
+
+- **WinHTTP sorts them**: the names it knows come first, in its own case, each with its repeats together and in the
+  order sent. libcurl hands them on as they came. So the library promises only the order of one name's repeats.
+- **WinHTTP reads a value in the machine's code page**, so a UTF-8 value became other text. With
+  `WINHTTP_QUERY_FLAG_WIRE_ENCODING` it hands out the bytes. A Windows that does not know the flag is asked for the
+  text, which is written back in that code page; a test takes that way too (`answer_head_test`), on a Windows whose
+  code page is 1252.
+- **A lone carriage return inside a value**: WinHTTP refuses the answer (12152), libcurl hands it on, and a blank takes
+  its place. A blank between a name and its colon is dropped.
+- **A folded line** is joined by both. An older libcurl hands its rest on as a line of its own, which is left out.
+- **WinHTTP refuses a head past 64 KiB** (12182), which answers as the library's own limit does. libcurl takes 100 KB in
+  one line and 300 KB in all.
+
 ## Trailers and HEAD
 
 - **libcurl hands a chunked answer's trailers, and the blank line ending them, to the header callback**, where a

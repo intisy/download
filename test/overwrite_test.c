@@ -36,7 +36,8 @@ typedef enum way {
     WAY_FILE,
     WAY_STORE,
     WAY_STREAM,
-    WAY_STOPPED_STREAM
+    WAY_STOPPED_STREAM,
+    WAY_STOPPED_AT_HEADER
 } way;
 
 /** One fetch of `path`; of `request` only what it sends is read. */
@@ -82,6 +83,10 @@ static const overwrite_case cases[] = {
     {"a body of another hash", WAY_STORE, "/body", DOWNLOAD_HASH_MISMATCH, {0}},
     {"a header asked for", WAY_MEMORY, "/asked", DOWNLOAD_RECEIVED, {.response_header_names = asked_names}},
     {"a header nobody asked for", WAY_MEMORY, "/unasked", DOWNLOAD_RECEIVED, {0}},
+    {"a header heard", WAY_STREAM, "/unasked", DOWNLOAD_RECEIVED, {0}},
+    {"a header that stops the stream", WAY_STOPPED_AT_HEADER, "/unasked", DOWNLOAD_STOPPED_BY_SINK, {0}},
+    {"a header of a redirect", WAY_STREAM, "/start", DOWNLOAD_RECEIVED, {0}},
+    {"a redirect that is answered", WAY_STREAM, "/start", DOWNLOAD_STATUS, {.redirects_answered = 1}},
     {"the validators", WAY_MEMORY, "/validated", DOWNLOAD_RECEIVED, {0}},
     {"a redirect", WAY_MEMORY, "/start", DOWNLOAD_RECEIVED, {0}},
     {"a redirect that is refused", WAY_MEMORY, "/forbidden", DOWNLOAD_REFUSED, {0}},
@@ -108,6 +113,20 @@ static download_verdict stop_at_once(void *context, const uint8_t *bytes, size_t
     return DOWNLOAD_STOP;
 }
 
+static download_verdict take_header(void *context, const char *name, const char *value) {
+    (void)context;
+    (void)name;
+    (void)value;
+    return DOWNLOAD_CONTINUE;
+}
+
+static download_verdict stop_at_header(void *context, const char *name, const char *value) {
+    (void)context;
+    (void)name;
+    (void)value;
+    return DOWNLOAD_STOP;
+}
+
 static void fetch_by(way chosen, const download_request *request, download_answer *answer) {
     char place[1200];
     snprintf(place, sizeof place, "%s/%d", folder, (int)chosen);
@@ -120,7 +139,8 @@ static void fetch_by(way chosen, const download_request *request, download_answe
         download_store_fetch(place, request, OTHER_HASH, 1000, answer, &path);
         download_release(path);
     } else {
-        download_stream stream = {sizeof stream, NULL, NULL, chosen == WAY_STREAM ? take_all : stop_at_once, NULL};
+        download_stream stream = {sizeof stream, NULL, NULL, chosen == WAY_STREAM ? take_all : stop_at_once, NULL,
+                                  chosen == WAY_STOPPED_AT_HEADER ? stop_at_header : take_header};
         download_fetch_streamed(request, &stream, answer);
     }
 }

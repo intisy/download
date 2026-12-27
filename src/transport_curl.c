@@ -263,11 +263,7 @@ static int keep_line(hop *current, const char *line, size_t length) {
         return 1;
     }
     size_t name_length = (size_t)(colon - line);
-    if (transfer_keep_header(current->state, line, name_length, colon + 1, length - name_length - 1)) {
-        return 1;
-    }
-    current->state->stop = STOP_OUT_OF_MEMORY;
-    return 0;
+    return transfer_keep_header(current->state, line, name_length, colon + 1, length - name_length - 1);
 }
 
 /**
@@ -359,7 +355,7 @@ static int append_header(const curl_api *api, curl_slist **headers, const char *
 static curl_slist *request_headers(const curl_api *api, const hop *current, int *built) {
     const download_request *request = &current->state->request;
     curl_slist *headers = NULL;
-    int is_write = !transfer_follows_redirects(current->state);
+    int is_write = !download_request_is_get(request);
     const char *content_type = request->content_type;
     const char *names[] = {"If-None-Match: ", "If-Modified-Since: ", "Authorization: ",
                            content_type != NULL ? "Content-Type: " : "Content-Type:"};
@@ -518,7 +514,7 @@ static int configure(const curl_api *api, curl_handle *curl, hop *current, curl_
            api->easy_setopt(curl, CURLOPT_PROTOCOLS, protocols) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, protocols) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L) == CURLE_OK &&
-           (transfer_follows_redirects(current->state) || configure_write(api, curl, request)) &&
+           (download_request_is_get(request) || configure_write(api, curl, request)) &&
            api->easy_setopt(curl, CURLOPT_HEADEROPT, (long)CURLHEADER_SEPARATE) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L) == CURLE_OK &&
            configure_proxy(api, curl, current->proxy) && configure_direct(api, curl, current) &&

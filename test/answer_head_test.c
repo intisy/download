@@ -1,0 +1,280 @@
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "check.h"
+#include "download/fetch.h"
+#include "hooks.h"
+#include "http_fixture.h"
+#include "request_support.h"
+
+/**
+ * @file
+ * The whole head of an answer as a stream hears it, and a redirect answered instead of followed. Each expected text is
+ * headers the route adds, as `name=value` lines.
+ */
+
+#define HEARD_LIMIT 90000u
+#define VALUE_THAT_FITS 60000
+#define VALUE_PAST_THE_LIMIT 65536
+#define THE_WHOLE_BODY HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL
+#define ELSEWHERE "http://127.0.0.1:9/elsewhere"
+
+typedef struct heard {
+    char text[HEARD_LIMIT];
+    size_t length;
+    unsigned headers;
+    unsigned stop_at;
+    int heads;
+    long status;
+    int out_of_order;
+    size_t body_length;
+} heard;
+
+static heard listener;
+static char long_value[VALUE_PAST_THE_LIMIT + 64];
+static char fitting_value[VALUE_THAT_FITS + 64];
+static char many_headers[80000];
+
+static download_verdict hear_header(void *context, const char *name, const char *value) {
+    heard *one = context;
+    one->out_of_order = one->out_of_order || one->heads > 0;
+    one->headers++;
+    size_t room = sizeof one->text - one->length;
+    int written = snprintf(one->text + one->length, room, "%s=%s\n", name, value);
+    one->length += written > 0 && (size_t)written < room ? (size_t)written : 0;
+    return one->headers == one->stop_at ? DOWNLOAD_STOP : DOWNLOAD_CONTINUE;
+}
+
+static download_verdict hear_head(void *context, long status, const char *const *values, size_t count) {
+    heard *one = context;
+    (void)values;
+    (void)count;
+    one->heads++;
+    one->status = status;
+    return DOWNLOAD_CONTINUE;
+}
+
+static download_verdict hear_bytes(void *context, const uint8_t *bytes, size_t length) {
+    heard *one = context;
+    (void)bytes;
+    one->out_of_order = one->out_of_order || one->heads == 0;
+    one->body_length += length;
+    return DOWNLOAD_CONTINUE;
+}
+
+static download_answer stream_of_size(const download_request *request, size_t size) {
+    download_stream stream = {(uint32_t)size, &listener, hear_head, hear_bytes, NULL, hear_header};
+    download_answer answer = empty_answer();
+    memset(&listener.length, 0, sizeof listener - offsetof(heard, length));
+    listener.text[0] = 0;
+    download_fetch_streamed(request, &stream, &answer);
+    CHECK(!listener.out_of_order);
+    return answer;
+}
+
+static download_answer stream_path(unsigned short port, const char *path, int redirects_answered) {
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", port, path);
+    download_request request = request_for(url, NOT_TIMED_MILLISECONDS);
+    request.redirects_answered = redirects_answered;
+    return stream_of_size(&request, sizeof(download_stream));
+}
+
+static void expect_headers(unsigned short port, const char *path, const char *expected) {
+    download_answer answer = stream_path(port, path, 0);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED && listener.heads == 1);
+    if (strstr(listener.text, expected) == NULL) {
+        fprintf(stderr, "%s: outcome %d %s, expected\n%s\nheard\n%s\n", path, (int)answer.outcome, answer.detail,
+                expected, listener.text);
+        check_failures++;
+    }
+    download_answer_release(&answer);
+}
+
+static int is_heard_before(const char *first, const char *second) {
+    const char *found = strstr(listener.text, first);
+    return found != NULL && strstr(found, second) != NULL;
+}
+
+/** WinHTTP sorts the headers it knows before the others, so only the repeats of one name have an order everywhere. */
+static void every_header_is_heard_with_its_repeats_in_order(unsigned short port) {
+    expect_headers(port, "/repeats", "X-Empty=\n");
+    CHECK(is_heard_before("Set-Cookie=a=1\n", "ookie=b=2\n") && is_heard_before("X-One=1\n", "X-One=2\n"));
+    CHECK(strstr(listener.text, "Content-Length=2\n") != NULL && listener.headers == 7);
+    CHECK(listener.body_length == 2);
+}
+
+/** A value is handed on as its bytes are, whatever they encode. */
+static void a_value_past_ascii_keeps_its_bytes(unsigned short port) {
+    expect_headers(port, "/bytes", "X-Wide=caf\xC3\xA9 \xE2\x82\xAC\nX-Narrow=caf\xE9\n");
+}
+
+static void blanks_around_a_name_and_a_value_are_dropped(unsigned short port) {
+    expect_headers(port, "/blanks", "X-Padded=a  b\nX-Before=c\n");
+}
+
+/** WinHTTP refuses such an answer itself. */
+static void a_line_end_inside_a_value_is_a_blank(unsigned short port) {
+#if defined(_WIN32)
+    download_answer answer = stream_path(port, "/broken", 0);
+    CHECK(answer.outcome == DOWNLOAD_REFUSED && listener.headers == 0);
+    download_answer_release(&answer);
+#else
+    expect_headers(port, "/broken", "X-Broken=a X-Forged: b\n");
+#endif
+}
+
+static void a_trailer_is_no_header(unsigned short port) {
+    download_answer answer = stream_path(port, "/trailed", 0);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED && listener.headers > 0);
+    CHECK(strstr(listener.text, "X-Late") == NULL);
+    download_answer_release(&answer);
+}
+
+static void expect_head_refused(const download_answer *answer, const char *what) {
+    if (answer->outcome != DOWNLOAD_REFUSED || strstr(answer->detail, "more than 65536 bytes of headers") == NULL ||
+        answer->fix == NULL) {
+        fprintf(stderr, "%s: outcome %d: %s\n", what, (int)answer->outcome, answer->detail);
+        check_failures++;
+    }
+}
+
+static void a_head_past_the_limit_is_refused_unheard(unsigned short port) {
+    static const char *const paths[] = {"/long", "/many"};
+    for (size_t index = 0; index < sizeof paths / sizeof paths[0]; index++) {
+        download_answer answer = stream_path(port, paths[index], 0);
+        expect_head_refused(&answer, paths[index]);
+        CHECK(listener.headers == 0 && listener.heads == 0 && listener.body_length == 0);
+        download_answer_release(&answer);
+    }
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", port, "/long");
+    download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, 100);
+    download_answer answer = empty_answer();
+    download_fetch_into_memory(&request, &answer);
+    expect_head_refused(&answer, "into memory");
+    CHECK(answer.body == NULL);
+    download_answer_release(&answer);
+}
+
+static void a_head_within_the_limit_is_heard_whole(unsigned short port) {
+    download_answer answer = stream_path(port, "/fits", 0);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED && listener.length > VALUE_THAT_FITS);
+    download_answer_release(&answer);
+}
+
+static void a_stop_at_a_header_ends_the_transfer(unsigned short port) {
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", port, "/repeats");
+    download_request request = request_for(url, NOT_TIMED_MILLISECONDS);
+    download_stream stream = {sizeof stream, &listener, hear_head, hear_bytes, NULL, hear_header};
+    download_answer answer = empty_answer();
+    memset(&listener, 0, sizeof listener);
+    listener.stop_at = 2;
+    download_fetch_streamed(&request, &stream, &answer);
+    CHECK(answer.outcome == DOWNLOAD_STOPPED_BY_SINK);
+    CHECK(listener.headers == 2 && listener.heads == 0 && listener.body_length == 0);
+    download_answer_release(&answer);
+}
+
+static void a_stream_of_the_first_shape_hears_no_header(unsigned short port) {
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", port, "/repeats");
+    download_request request = request_for(url, NOT_TIMED_MILLISECONDS);
+    download_answer answer = stream_of_size(&request, offsetof(download_stream, header));
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED && listener.heads == 1 && listener.headers == 0);
+    download_answer_release(&answer);
+}
+
+static void only_the_last_head_of_a_followed_redirect_is_heard(unsigned short port) {
+    download_answer answer = stream_path(port, "/start", 0);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED && listener.status == 200 && listener.heads == 1);
+    CHECK(strstr(listener.text, "X-Landed=yes\n") != NULL && strstr(listener.text, "X-First") == NULL);
+    download_answer_release(&answer);
+}
+
+static void a_redirect_is_the_answer_where_the_request_says_so(unsigned short port) {
+    download_answer answer = stream_path(port, "/away", 1);
+    if (answer.outcome != DOWNLOAD_STATUS || answer.status != 302) {
+        fprintf(stderr, "a redirect to be answered: outcome %d, status %ld: %s\n", (int)answer.outcome, answer.status,
+                answer.detail);
+    }
+    CHECK(answer.outcome == DOWNLOAD_STATUS && answer.status == 302 && listener.status == 302);
+    CHECK(strstr(listener.text, "Location=" ELSEWHERE "\n") != NULL && listener.body_length == 5);
+    download_answer_release(&answer);
+}
+
+/** The flag is about redirects alone: the request stays a GET without a body or a Content-Type. */
+static void a_request_that_answers_redirects_is_sent_as_any_get(http_fixture *server) {
+    download_answer answer = stream_path(http_fixture_port(server), "/repeats", 1);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED);
+    download_answer_release(&answer);
+    char *log = http_fixture_stop(server);
+    const char *last = log;
+    for (const char *next = log; next != NULL; next = strstr(next + 1, "GET /repeats")) {
+        last = next;
+    }
+    CHECK(last != NULL && strncmp(last, "GET /repeats", 12) == 0);
+    CHECK(last != NULL && strstr(last, "Content-Type") == NULL && strstr(last, "Content-Length") == NULL);
+    free(log);
+}
+
+static const char *const trailed_parts[] = {"hello", NULL};
+
+static const http_route routes[] = {
+    {"/repeats", 200, "Set-Cookie: a=1\r\nX-One: 1\r\nset-cookie: b=2\r\nX-Empty:\r\nX-One: 2\r\n", "ok", 2,
+     THE_WHOLE_BODY},
+    {"/bytes", 200, "X-Wide: caf\xC3\xA9 \xE2\x82\xAC\r\nX-Narrow: caf\xE9\r\n", "ok", 2, THE_WHOLE_BODY},
+    {"/blanks", 200, "X-Padded: \t a  b \t\r\nX-Before : c\r\n", "ok", 2, THE_WHOLE_BODY},
+    {"/broken", 200, "X-Broken: a\rX-Forged: b\r\n", "ok", 2, THE_WHOLE_BODY},
+    {"/trailed", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, 0, 0, trailed_parts, "X-Late: 1\r\n"},
+    {"/fits", 200, fitting_value, "ok", 2, THE_WHOLE_BODY},
+    {"/long", 200, long_value, "ok", 2, THE_WHOLE_BODY},
+    {"/many", 200, many_headers, "ok", 2, THE_WHOLE_BODY},
+    {"/start", 302, "X-First: yes\r\nLocation: /landing\r\n", "", 0, THE_WHOLE_BODY},
+    {"/landing", 200, "X-Landed: yes\r\n", "ok", 2, THE_WHOLE_BODY},
+    {"/away", 302, "Location: " ELSEWHERE "\r\n", "moved", 5, THE_WHOLE_BODY},
+};
+
+static void write_long_headers(void) {
+    snprintf(long_value, sizeof long_value, "X-Long: %0*d\r\n", VALUE_PAST_THE_LIMIT, 0);
+    snprintf(fitting_value, sizeof fitting_value, "X-Long: %0*d\r\n", VALUE_THAT_FITS, 0);
+    size_t length = 0;
+    while (length < 70000) {
+        length += (size_t)snprintf(many_headers + length, sizeof many_headers - length, "X-Many: %0100d\r\n", 0);
+    }
+}
+
+static void run_every_test(http_fixture *server) {
+    unsigned short port = http_fixture_port(server);
+    every_header_is_heard_with_its_repeats_in_order(port);
+    a_value_past_ascii_keeps_its_bytes(port);
+#if defined(_WIN32)
+    download_windows_refuse_wire_headers(1);
+    a_value_past_ascii_keeps_its_bytes(port);
+    download_windows_refuse_wire_headers(0);
+#endif
+    blanks_around_a_name_and_a_value_are_dropped(port);
+    a_line_end_inside_a_value_is_a_blank(port);
+    a_trailer_is_no_header(port);
+    a_head_past_the_limit_is_refused_unheard(port);
+    a_head_within_the_limit_is_heard_whole(port);
+    a_stop_at_a_header_ends_the_transfer(port);
+    a_stream_of_the_first_shape_hears_no_header(port);
+    only_the_last_head_of_a_followed_redirect_is_heard(port);
+    a_redirect_is_the_answer_where_the_request_says_so(port);
+    a_request_that_answers_redirects_is_sent_as_any_get(server);
+}
+
+int main(void) {
+    write_long_headers();
+    http_fixture *server = http_fixture_start(routes, sizeof routes / sizeof routes[0]);
+    CHECK(server != NULL);
+    if (server != NULL) {
+        run_every_test(server);
+        http_fixture_free(server);
+    }
+    return check_summary("answer_head_test");
+}

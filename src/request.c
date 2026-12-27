@@ -28,6 +28,10 @@ const char *download_request_method(const download_request *request) {
     return request->method != NULL ? request->method : "GET";
 }
 
+int download_request_is_get(const download_request *request) {
+    return strcmp(download_request_method(request), "GET") == 0;
+}
+
 int download_request_is_head(const download_request *request) {
     return strcmp(download_request_method(request), "HEAD") == 0;
 }

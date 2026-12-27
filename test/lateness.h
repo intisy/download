@@ -1,6 +1,7 @@
 #ifndef DOWNLOAD_TEST_LATENESS_H
 #define DOWNLOAD_TEST_LATENESS_H
 
+#include "check.h"
 #include "http_fixture.h"
 #include "thread_support.h"
 
@@ -15,6 +16,8 @@
  */
 
 #define LATENESS_STEP_MILLISECONDS 20u
+#define MOST_LATENESS_MILLISECONDS 250u
+#define MOST_ATTEMPTS 5u
 
 #if defined(_WIN32)
 typedef volatile LONG lateness_flag;
@@ -69,6 +72,30 @@ static unsigned lateness_stop(lateness_watch *watch) {
 #endif
     test_thread_join(watch->thread);
     return watch->worst;
+}
+
+/**
+ * Runs a test that checks a time, and again when it failed while this PC let threads wake late: what it timed was then
+ * the PC. A failure on a PC that kept up counts at once, and so does the last attempt's. Only for a test that checks a
+ * time: any other would lose a fault that shows only sometimes.
+ */
+static void run_timed(const char *name, void (*test)(void *context), void *context) {
+    int failures = check_failures;
+    for (unsigned attempt = 1;; attempt++) {
+        lateness_watch watch;
+        lateness_start(&watch);
+        test(context);
+        unsigned late = lateness_stop(&watch);
+        if (check_failures == failures) {
+            return;
+        }
+        fprintf(stderr, "%s: attempt %u failed while a thread woke %u ms late\n", name, attempt, late);
+        if (late < MOST_LATENESS_MILLISECONDS || attempt == MOST_ATTEMPTS) {
+            return;
+        }
+        check_failures = failures;
+        check_repeats++;
+    }
 }
 
 #endif

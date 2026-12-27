@@ -10,10 +10,13 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 
 #define ERROR_BUFFER_SIZE 256
 #define FIRST_SUPPORTED_VERSION 0x073600u
@@ -35,12 +38,14 @@ enum {
     CURLOPT_HEADERDATA = 10029,
     CURLOPT_CUSTOMREQUEST = 10036,
     CURLOPT_XFERINFODATA = 10057,
+    CURLOPT_OPENSOCKETDATA = 10164,
     CURLOPT_PROXYUSERNAME = 10175,
     CURLOPT_PROXYPASSWORD = 10176,
     CURLOPT_NOPROXY = 10177,
     CURLOPT_POSTFIELDSIZE_LARGE = 30120,
     CURLOPT_WRITEFUNCTION = 20011,
     CURLOPT_HEADERFUNCTION = 20079,
+    CURLOPT_OPENSOCKETFUNCTION = 20163,
     CURLOPT_XFERINFOFUNCTION = 20219,
     CURLOPT_NOPROGRESS = 43,
     CURLOPT_NOBODY = 44,
@@ -81,7 +86,19 @@ typedef long curl_off_t;
 typedef long long curl_off_t;
 #endif
 
+/** curl.h's enum and struct, under their own names as curl_version_info_data is. */
+typedef enum { CURLSOCKTYPE_IPCXN } curlsocktype;
+struct curl_sockaddr {
+    int family;
+    int socktype;
+    int protocol;
+    unsigned int addrlen;
+    struct sockaddr addr;
+};
+#define CURL_SOCKET_BAD (-1)
+
 typedef void curl_handle;
+typedef int (*curl_socket_function)(void *, curlsocktype, struct curl_sockaddr *);
 typedef size_t (*curl_data_function)(char *, size_t, size_t, void *);
 typedef int (*curl_progress_function)(void *, curl_off_t, curl_off_t, curl_off_t, curl_off_t);
 
@@ -325,7 +342,6 @@ static int append_header(const curl_api *api, curl_slist **headers, const char *
     }
     snprintf(line, size, "%s%s", name, value);
     curl_slist *grown = api->slist_append(*headers, line);
-    download_overwrite(line, size);
     download_release(line);
     *headers = grown != NULL ? grown : *headers;
     return grown != NULL;
@@ -396,6 +412,47 @@ static int configure_proxy(const curl_api *api, curl_handle *curl, const downloa
     return set;
 }
 
+static host_address address_of(const struct curl_sockaddr *resolved) {
+    host_address host;
+    memset(&host, 0, sizeof host);
+    if (resolved->family == AF_INET) {
+        host.kind = HOST_IPV4;
+        memcpy(host.bytes, &((const struct sockaddr_in *)(const void *)&resolved->addr)->sin_addr, 4);
+    } else if (resolved->family == AF_INET6) {
+        host.kind = HOST_IPV6;
+        memcpy(host.bytes, &((const struct sockaddr_in6 *)(const void *)&resolved->addr)->sin6_addr, 16);
+    }
+    return host;
+}
+
+static int open_direct_socket(void *context, curlsocktype purpose, struct curl_sockaddr *resolved) {
+    const hop *current = context;
+    host_address connected = address_of(resolved);
+    (void)purpose;
+    if (!download_is_address_of(current->url, &connected)) {
+        return CURL_SOCKET_BAD;
+    }
+    int opened = socket(resolved->family, resolved->socktype, resolved->protocol);
+    if (opened >= 0) {
+        fcntl(opened, F_SETFD, FD_CLOEXEC);
+    }
+    return opened;
+}
+
+/**
+ * Keeps a plain http hop to the address its url writes, past every proxy the environment names.
+ *
+ * @implNote An older libcurl asks the resolver for localhost, which a DNS search domain can answer with another
+ * machine, so the address is judged as the socket is opened.
+ */
+static int configure_direct(const curl_api *api, curl_handle *curl, hop *current) {
+    curl_socket_function open_socket = open_direct_socket;
+    return !download_goes_direct(current->url) ||
+           (api->easy_setopt(curl, CURLOPT_PROXY, "") == CURLE_OK &&
+            api->easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, open_socket) == CURLE_OK &&
+            api->easy_setopt(curl, CURLOPT_OPENSOCKETDATA, (void *)current) == CURLE_OK);
+}
+
 static long remaining_deadline(const transfer *state, unsigned long long started) {
     unsigned deadline = state->request.deadline_milliseconds;
     if (deadline == 0) {
@@ -419,7 +476,7 @@ static int configure_limits(const curl_api *api, curl_handle *curl, const transf
 static int configure(const curl_api *api, curl_handle *curl, hop *current, curl_slist *headers, char *error_buffer,
                      unsigned long long started) {
     const download_request *request = &current->state->request;
-    long protocols = download_plain_http_is_allowed() ? CURLPROTO_HTTP | CURLPROTO_HTTPS : CURLPROTO_HTTPS;
+    long protocols = download_starts_with_ignoring_case(current->url, "http:") ? CURLPROTO_HTTP : CURLPROTO_HTTPS;
     curl_data_function header_function = take_header;
     curl_data_function body_function = take_body;
     return api->easy_setopt(curl, CURLOPT_URL, current->url) == CURLE_OK &&
@@ -429,7 +486,8 @@ static int configure(const curl_api *api, curl_handle *curl, hop *current, curl_
            (transfer_follows_redirects(current->state) || configure_write(api, curl, request)) &&
            api->easy_setopt(curl, CURLOPT_HEADEROPT, (long)CURLHEADER_SEPARATE) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L) == CURLE_OK &&
-           configure_proxy(api, curl, request) && configure_limits(api, curl, current->state, current, started) &&
+           configure_proxy(api, curl, request) && configure_direct(api, curl, current) &&
+           configure_limits(api, curl, current->state, current, started) &&
            api->easy_setopt(curl, CURLOPT_NOSIGNAL, 1L) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_USERAGENT, "download") == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_ERRORBUFFER, error_buffer) == CURLE_OK &&
@@ -465,13 +523,13 @@ static void settle_failure(const curl_api *api, curl_handle *curl, transfer *sta
         download_refuse(state->answer, "check that the proxy accepts a CONNECT tunnel to this host, and its credentials",
                         "the proxy %s refused the tunnel to %s with status %ld",
                         state->request.proxy != NULL ? state->request.proxy : "the environment names",
-                        state->request.url, tunnel);
+                        state->shown_url, tunnel);
     } else if (code == CURLE_PARTIAL_FILE && state->declared_known) {
         transfer_settle_cut(state, DOWNLOAD_CUT_SHORT);
     } else if (code == CURLE_OPERATION_TIMEDOUT) {
         settle_timeout(state, started);
     } else {
-        download_refuse(state->answer, DOWNLOAD_NETWORK_FIX, "%s could not be fetched: %s", state->request.url,
+        download_refuse(state->answer, DOWNLOAD_NETWORK_FIX, "%s could not be fetched: %s", state->shown_url,
                         error_buffer[0] != 0 ? error_buffer : api->easy_strerror(code));
         if (code == CURLE_COULDNT_RESOLVE_HOST) {
             download_mark_host_unresolved(state->answer);
@@ -489,7 +547,7 @@ static char *redirect_target(const curl_api *api, curl_handle *curl, transfer *s
     const char *target = NULL;
     if (api->easy_getinfo(curl, CURLINFO_REDIRECT_URL, &target) != CURLE_OK || target == NULL) {
         download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s redirected to a url it may not follow",
-                        state->request.url);
+                        state->shown_url);
         return NULL;
     }
     char *copy = download_copy_text(target, strlen(target));
@@ -523,7 +581,7 @@ static hop_outcome perform_hop(const curl_api *api, hop *current, unsigned long 
     curl_handle *curl = api->easy_init();
     if (curl == NULL) {
         download_refuse(current->state->answer, DOWNLOAD_NETWORK_FIX, "libcurl could not start a transfer for %s",
-                        current->state->request.url);
+                        current->state->shown_url);
         return HOP_SETTLED;
     }
     char error_buffer[ERROR_BUFFER_SIZE] = "";
@@ -534,7 +592,7 @@ static hop_outcome perform_hop(const curl_api *api, hop *current, unsigned long 
         download_out_of_memory(current->state->answer);
     } else if (!configure(api, curl, current, headers, error_buffer, started)) {
         download_refuse(current->state->answer, OLD_LIBCURL_FIX, "libcurl refused the options for %s",
-                        current->state->request.url);
+                        current->state->shown_url);
     } else {
         current->last_activity = download_now_milliseconds();
         outcome = settle_hop(api, curl, current, api->easy_perform(curl), error_buffer, started, next);
@@ -552,7 +610,7 @@ static int is_supported(const curl_api *api, transfer *state) {
     }
     download_refuse(state->answer, OLD_LIBCURL_FIX, "libcurl %s is older than 7.54, so %s is not fetched with it",
                     version == NULL || version->version == NULL ? "of an unknown version" : version->version,
-                    state->request.url);
+                    state->shown_url);
     return 0;
 }
 
@@ -573,12 +631,12 @@ static void take_hops(const curl_api *api, transfer *state) {
         if (!follows) {
             download_release(current_url);
             download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s redirected to a url it may not follow",
-                            state->request.url);
+                            state->shown_url);
             return;
         }
     }
     download_release(current_url);
-    download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s redirected more than %d times", state->request.url,
+    download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s redirected more than %d times", state->shown_url,
                     DOWNLOAD_MAXIMUM_REDIRECTS);
 }
 
@@ -591,7 +649,7 @@ void download_transport_run(transfer *state) {
     }
     if (api == NULL) {
         download_refuse(state->answer, MISSING_LIBCURL_FIX, "libcurl could not be loaded, so %s cannot be fetched",
-                        state->request.url);
+                        state->shown_url);
         return;
     }
     if (is_supported(api, state)) {

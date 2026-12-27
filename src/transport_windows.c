@@ -20,10 +20,15 @@
 #define BODY_LIMIT 0x7FFFFFFFu
 #define PROXY_NAME_LIMIT (DOWNLOAD_HOST_LIMIT + 8)
 
+#define SIGN_IN_FIX                                                                                               \
+    "update Windows: this one can neither keep its user's sign-in to the system's own proxy nor send none at all"
+
+/** One request's handles; `sign_in_unkept` is set when Windows takes no option that keeps its user's sign-in. */
 typedef struct winhttp_handles {
     HINTERNET session;
     HINTERNET connection;
     HINTERNET request;
+    int sign_in_unkept;
 } winhttp_handles;
 
 typedef struct url_parts {
@@ -93,8 +98,8 @@ static size_t without_fragment(const wchar_t *path, size_t length) {
     return length;
 }
 
-/** Splits wide_url, which parts then owns: MALFORMED when it is not an https url, or an http one the hook allows. */
-static split_result split_url(int allow_plain_http, wchar_t *wide_url, url_parts *parts) {
+/** Splits wide_url, which parts then owns: MALFORMED when it is neither an https url nor an http one. */
+static split_result split_url(wchar_t *wide_url, url_parts *parts) {
     memset(parts, 0, sizeof *parts);
     parts->wide_url = wide_url;
     URL_COMPONENTS components;
@@ -106,9 +111,8 @@ static split_result split_url(int allow_plain_http, wchar_t *wide_url, url_parts
     if (parts->wide_url == NULL || !WinHttpCrackUrl(parts->wide_url, 0, 0, &components)) {
         return SPLIT_MALFORMED;
     }
-    int allowed = components.nScheme == INTERNET_SCHEME_HTTPS ||
-                  (allow_plain_http && components.nScheme == INTERNET_SCHEME_HTTP);
-    if (!allowed || components.dwHostNameLength == 0) {
+    int is_http = components.nScheme == INTERNET_SCHEME_HTTPS || components.nScheme == INTERNET_SCHEME_HTTP;
+    if (!is_http || components.dwHostNameLength == 0) {
         return SPLIT_MALFORMED;
     }
     size_t path_length = without_fragment(components.lpszUrlPath,
@@ -155,9 +159,6 @@ static int set_proxy_credentials(const download_request *request, HINTERNET hand
     int set = user != NULL && password != NULL &&
               WinHttpSetCredentials(handle, WINHTTP_AUTH_TARGET_PROXY, WINHTTP_AUTH_SCHEME_BASIC, user, password,
                                     NULL);
-    if (password != NULL) {
-        download_overwrite(password, wcslen(password) * sizeof *password);
-    }
     download_release(user);
     download_release(password);
     return set;
@@ -190,27 +191,43 @@ static int use_proxy(const download_request *request, HINTERNET handle) {
 
 #ifdef DOWNLOAD_TEST_HOOKS
 static const wchar_t *system_proxy_stand_in;
+static const wchar_t *system_bypass_stand_in;
 
-void download_windows_use_system_proxy(const wchar_t *host_and_port) {
+void download_windows_use_system_proxy(const wchar_t *host_and_port, const wchar_t *bypass) {
     system_proxy_stand_in = host_and_port;
+    system_bypass_stand_in = bypass;
 }
 
-static HINTERNET open_session(const download_request *request) {
-    if (request->proxy == NULL && system_proxy_stand_in != NULL) {
+static int refused_sign_in_options;
+
+void download_windows_refuse_sign_in_options(int count) {
+    refused_sign_in_options = count;
+}
+
+static int is_option_refused(int first_refusal) {
+    return refused_sign_in_options >= first_refusal;
+}
+
+static HINTERNET open_session(int direct) {
+    if (!direct && system_proxy_stand_in != NULL) {
         return WinHttpOpen(L"download", WINHTTP_ACCESS_TYPE_NAMED_PROXY, system_proxy_stand_in,
-                           WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
+                           system_bypass_stand_in, WINHTTP_FLAG_ASYNC);
     }
-    DWORD access = request->proxy != NULL ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+    DWORD access = direct ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
     return WinHttpOpen(L"download", access, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
 }
 #else
+static int is_option_refused(int first_refusal) {
+    (void)first_refusal;
+    return 0;
+}
+
 /**
- * @implNote With no proxy named the session takes the one the user's system settings name, a PAC script or WPAD
- * included (Windows 8.1 and later), which is what lets a machine behind a corporate proxy fetch. A request that names
- * a proxy opens its session with none, so nothing but the named one is ever used.
+ * @implNote A session that is not direct takes the proxy the user's system settings name, a PAC script or WPAD
+ * included (Windows 8.1 and later), which is what lets a machine behind a corporate proxy fetch.
  */
-static HINTERNET open_session(const download_request *request) {
-    DWORD access = request->proxy != NULL ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+static HINTERNET open_session(int direct) {
+    DWORD access = direct ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
     return WinHttpOpen(L"download", access, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
 }
 #endif
@@ -260,7 +277,6 @@ static wchar_t *request_headers(const download_request *request, int is_authoriz
     append_lines(headers, size, length, secret);
     int out_of_memory;
     wchar_t *wide = to_wide_reporting(headers, &out_of_memory);
-    download_overwrite(headers, size);
     download_release(headers);
     return wide;
 }
@@ -316,7 +332,7 @@ static int keep_headers(transfer *state, const char *text) {
 
 static void refuse_error(transfer *state, DWORD error) {
     download_refuse(state->answer, DOWNLOAD_NETWORK_FIX, "%s could not be fetched: WinHTTP error %lu",
-                    state->request.url, (unsigned long)error);
+                    state->shown_url, (unsigned long)error);
     if (error == ERROR_WINHTTP_NAME_NOT_RESOLVED) {
         download_mark_host_unresolved(state->answer);
     }
@@ -326,22 +342,27 @@ static int is_redirect(long status) {
     return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
 }
 
+/** Room for the two urls a redirect is read through. */
+typedef struct redirect_urls {
+    wchar_t location[URL_LIMIT];
+    wchar_t target[URL_LIMIT];
+} redirect_urls;
+
+static int read_redirect(HINTERNET handle, const wchar_t *current, redirect_urls *urls) {
+    DWORD size = sizeof urls->location;
+    DWORD length = URL_LIMIT;
+    return WinHttpQueryHeaders(handle, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, urls->location, &size,
+                               WINHTTP_NO_HEADER_INDEX) &&
+           UrlCombineW(current, urls->location, urls->target, &length, 0) == S_OK;
+}
+
 /** The url a redirect names in UTF-8, NULL when it names none it can be resolved to, *out_of_memory set if memory ran out. */
 static char *redirect_target(HINTERNET handle, const wchar_t *current, int *out_of_memory) {
-    wchar_t location[URL_LIMIT];
-    DWORD size = sizeof location;
-    *out_of_memory = 0;
-    if (!WinHttpQueryHeaders(handle, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, location, &size,
-                             WINHTTP_NO_HEADER_INDEX)) {
-        return NULL;
-    }
-    wchar_t target[URL_LIMIT];
-    DWORD length = URL_LIMIT;
-    if (UrlCombineW(current, location, target, &length, 0) != S_OK) {
-        return NULL;
-    }
-    char *narrow = to_utf8(target);
-    *out_of_memory = narrow == NULL;
+    redirect_urls urls;
+    int is_read = read_redirect(handle, current, &urls);
+    char *narrow = is_read ? to_utf8(urls.target) : NULL;
+    *out_of_memory = is_read && narrow == NULL;
+    download_overwrite(&urls, sizeof urls);
     return narrow;
 }
 
@@ -412,9 +433,6 @@ static void end_io(hop_io *io) {
             CloseHandle(events[index]);
         }
     }
-    if (io->headers != NULL) {
-        download_overwrite(io->headers, wcslen(io->headers) * sizeof *io->headers);
-    }
     download_release(io->headers);
     download_release(io->chunk);
 }
@@ -426,7 +444,32 @@ typedef enum wait_end {
     WAIT_DEADLINE
 } wait_end;
 
-/** Waits for the call in flight, bounded by the idle deadline and what is left of the overall one. */
+#ifdef DOWNLOAD_TEST_HOOKS
+#define LONGEST_LATENESS_MILLISECONDS 60000u
+
+static int test_wakes_late;
+
+void download_windows_wake_late(int late) {
+    test_wakes_late = late;
+}
+
+static void wake_late(HANDLE completed) {
+    if (test_wakes_late && WaitForSingleObject(completed, LONGEST_LATENESS_MILLISECONDS) == WAIT_OBJECT_0) {
+        SetEvent(completed);
+    }
+}
+#else
+static void wake_late(HANDLE completed) {
+    (void)completed;
+}
+#endif
+
+/**
+ * Waits for the call in flight, bounded by the idle deadline and what is left of the overall one.
+ *
+ * @implNote On a loaded PC the thread wakes some time after its wait ran out, so what came until then is looked for
+ * once more: an answer that is there is not reported as missing.
+ */
 static wait_end wait_for(hop_io *io, const transfer *state, ULONGLONG deadline) {
     DWORD idle = state->request.idle_milliseconds;
     ULONGLONG now = GetTickCount64();
@@ -435,6 +478,10 @@ static wait_end wait_for(hop_io *io, const transfer *state, ULONGLONG deadline) 
     int idle_first = idle != 0 && idle < until_deadline;
     HANDLE events[] = {io->completed, io->stop};
     DWORD got = WaitForMultipleObjects(2, events, FALSE, idle_first ? idle : until_deadline);
+    if (got == WAIT_TIMEOUT) {
+        wake_late(io->completed);
+        got = WaitForMultipleObjects(2, events, FALSE, 0);
+    }
     if (got == WAIT_OBJECT_0) {
         return WAIT_COMPLETED;
     }
@@ -631,7 +678,7 @@ static int came_over_tls(const hop *current) {
 static void refuse_tunnel(transfer *state, long status) {
     download_refuse(state->answer, "check that the proxy accepts a CONNECT tunnel to this host, and its credentials",
                     "the proxy %s refused the tunnel to %s with status %ld",
-                    state->request.proxy != NULL ? state->request.proxy : "the system names", state->request.url,
+                    state->request.proxy != NULL ? state->request.proxy : "the system names", state->shown_url,
                     status);
 }
 
@@ -672,11 +719,44 @@ static void exchange(transfer *state, hop *current) {
     download_cancel_set_action(state->request.cancel, NULL, NULL);
 }
 
+/**
+ * Whether the hop's session takes no proxy of the system's: a request naming its own uses that one alone, and plain
+ * http would go further than its url says, in clear text, through any.
+ */
+static int is_direct(const download_request *request, const hop *current) {
+    return request->proxy != NULL || download_goes_direct(current->url);
+}
+
+static int set_sign_in_option(HINTERNET request, DWORD option, DWORD value, int first_refusal) {
+    return !is_option_refused(first_refusal) && WinHttpSetOption(request, option, &value, sizeof value);
+}
+
+/** Whether anything on the hop may ask WinHTTP to authenticate: the system's own proxy, or a named one given credentials. */
+static int may_authenticate(const download_request *request, const hop *current) {
+    return request->proxy != NULL ? request->proxy_user != NULL : !is_direct(request, current);
+}
+
+/**
+ * Keeps the Windows user's sign-in from every origin and every proxy a request names; the system's own proxy alone may
+ * be handed it. 0 when Windows takes neither option, so the request is not sent.
+ *
+ * @implNote Left to its default WinHTTP answers NTLM and Negotiate with that sign-in, unasked, for a server on this
+ * machine or on the system proxy's bypass list, and for any proxy. Its HIGH policy is no fallback: it does not hold for a
+ * server named by its address or as localhost, by Microsoft's documentation, so where the proxy-only policy is refused
+ * authentication is disabled whole, which leaves out a named proxy's Basic credentials too. A named proxy given those is
+ * answered with them alone, whatever it asks for (measured).
+ */
+static int withhold_windows_sign_in(HINTERNET request, int authenticates) {
+    return (authenticates && set_sign_in_option(request, WINHTTP_OPTION_AUTOLOGON_POLICY,
+                                          WINHTTP_AUTOLOGON_SECURITY_LEVEL_PROXY_ONLY, 1)) ||
+           set_sign_in_option(request, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_AUTHENTICATION, 2);
+}
+
 static int open_handles(const download_request *request, hop *current, winhttp_handles *handles) {
     wchar_t method[METHOD_CAPACITY];
     wide_method(request, method, METHOD_CAPACITY);
     memset(handles, 0, sizeof *handles);
-    handles->session = open_session(request);
+    handles->session = open_session(is_direct(request, current));
     if (handles->session == NULL || !set_timeouts(handles->session, request)) {
         return 0;
     }
@@ -698,8 +778,11 @@ static int open_handles(const download_request *request, hop *current, winhttp_h
         WinHttpSetStatusCallback(handles->request, on_status,
                                  WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_HANDLES,
                                  0) != WINHTTP_INVALID_STATUS_CALLBACK;
-    return current->io.callback_set && disable_redirects(handles->request) &&
-           (request->proxy == NULL || use_proxy(request, handles->request));
+    if (!current->io.callback_set || !disable_redirects(handles->request)) {
+        return 0;
+    }
+    handles->sign_in_unkept = !withhold_windows_sign_in(handles->request, may_authenticate(request, current));
+    return !handles->sign_in_unkept && (request->proxy == NULL || use_proxy(request, handles->request));
 }
 
 /** Closes the hop's handles, waiting for the request handle's last callback before anything it touches goes. */
@@ -718,12 +801,22 @@ static void close_handles(winhttp_handles *handles, hop_io *io) {
     }
 }
 
+static void refuse_unopened(transfer *state, const winhttp_handles *handles, DWORD error) {
+    if (handles->sign_in_unkept) {
+        download_refuse(state->answer, SIGN_IN_FIX,
+                        "%s was not sent: Windows refused every option that keeps its user's sign-in from the server",
+                        state->shown_url);
+    } else {
+        refuse_error(state, error);
+    }
+}
+
 static void take_hop(transfer *state, hop *current) {
     int out_of_memory;
     url_parts parts;
     wchar_t *wide = to_wide_reporting(current->url, &out_of_memory);
     split_result split = wide == NULL ? (out_of_memory ? SPLIT_OUT_OF_MEMORY : SPLIT_MALFORMED)
-                                      : split_url(download_plain_http_is_allowed(), wide, &parts);
+                                      : split_url(wide, &parts);
     if (split != SPLIT_OK) {
         if (wide != NULL) {
             free_parts(&parts);
@@ -731,7 +824,9 @@ static void take_hop(transfer *state, hop *current) {
         if (split == SPLIT_OUT_OF_MEMORY) {
             download_out_of_memory(state->answer);
         } else {
-            download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s is not a usable https url", current->url);
+            char shown[DOWNLOAD_SHOWN_URL_SIZE];
+            download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s is not a usable url",
+                            download_show_url(current->url, shown));
         }
         return;
     }
@@ -741,7 +836,7 @@ static void take_hop(transfer *state, hop *current) {
     if (!start_io(&current->io)) {
         download_out_of_memory(state->answer);
     } else if (!open_handles(&state->request, current, &handles)) {
-        refuse_error(state, GetLastError());
+        refuse_unopened(state, &handles, GetLastError());
     } else {
         exchange(state, current);
     }
@@ -752,7 +847,7 @@ static void take_hop(transfer *state, hop *current) {
 
 static void refuse_redirect(transfer *state) {
     download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s redirected to a url it may not follow",
-                    state->request.url);
+                    state->shown_url);
 }
 
 static void take_hops(transfer *state) {
@@ -783,7 +878,7 @@ static void take_hops(transfer *state) {
         }
     }
     download_release(current_url);
-    download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s redirected more than %d times", state->request.url,
+    download_refuse(state->answer, DOWNLOAD_PUBLISHED_FIX, "%s redirected more than %d times", state->shown_url,
                     DOWNLOAD_MAXIMUM_REDIRECTS);
 }
 

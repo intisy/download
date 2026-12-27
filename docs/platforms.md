@@ -32,6 +32,40 @@ and TLS records (`network_test`). WinHTTP takes the proxy per request through `W
 - **libcurl before 7.42.1 sent custom headers to the proxy too**; `CURLOPT_HEADEROPT` is set to separate on every
   request.
 
+## What plain http would leak, and what stops it
+
+Measured 2026-12-22 on the same Windows 11 and Ubuntu 24.04.
+
+- **libcurl sends plain http to loopback through the environment's proxy**: with `http_proxy` set, a request to
+  `http://127.0.0.1` reached the proxy, headers included. `CURLOPT_PROXY` is set empty for one, which overrides every
+  proxy variable (`shipped_test`).
+- **An older libcurl resolves `localhost`** as any name, which no version at hand does; a stand-in libcurl that
+  resolves it to 192.0.2.7 is given no socket (`transport_test`).
+
+## Whom WinHTTP signs the Windows user in to, and what stops it
+
+Asked for NTLM or Negotiate, WinHTTP sends the request again with the Windows user's own sign-in, unasked. Measured
+2026-12-22 on Windows 11 build 26300, its default policy does so for a server on this machine, https included, for one on
+the system proxy's bypass list, and for any proxy, named or the system's.
+
+| hop | what is set | who may be handed the sign-in |
+|---|---|---|
+| through no proxy of the request's, any url but a plain http one | autologon policy `PROXY_ONLY` (3) | the system's own proxy |
+| through a named proxy given credentials | the same | nobody: the proxy is sent its Basic credentials alone |
+| through a named proxy given none, and plain http | `WINHTTP_DISABLE_AUTHENTICATION` | nobody |
+| any, where Windows refuses the policy | `WINHTTP_DISABLE_AUTHENTICATION` | nobody |
+
+Where Windows takes neither, the request is refused unsent, saying so. The last row costs a sign-in to a corporate proxy, and a named
+proxy's Basic credentials, which WinHTTP then leaves out: such a proxy refuses the tunnel with 407.
+
+**Which Windows takes `PROXY_ONLY` Microsoft does not document.** Its
+[option flags](https://learn.microsoft.com/en-us/windows/win32/winhttp/option-flags) page, read 2026-12-22, lists HIGH, LOW
+and MEDIUM alone and names no minimum version for the option; the value stands only in `winhttp.h` of the Windows SDK
+(seen in 10.0.26100), with no version beside it. It is known to be taken by build 26300, where it was measured; any other
+Windows is asked, and answered by the last row when it refuses. The same page says that HIGH takes no effect for a server
+named `localhost` or by its IP address, which is why HIGH is not the fallback. `system_proxy_test` holds each
+row, the refusals through a test hook.
+
 ## Chunks arrive as they land
 
 WinHTTP's read loop asks `WinHttpQueryDataAvailable` and then reads only what is available, and libcurl's write
@@ -51,6 +85,31 @@ pausing 700 ms between parts, the first part reached the sink well before the la
 - **libcurl has no idle option** (its low-speed limit is an average over seconds), so the idle deadline and the token
   are checked in the transfer-info callback, which libcurl calls at least once a second while it waits and on every
   read while bytes flow. A stop therefore lands within about a second on libcurl and at once on WinHTTP.
+
+## What the stacks keep in freed memory
+
+The library overwrites its own blocks before it frees them. What it hands over is copied by the stack, and neither
+offers a way to have its copies overwritten. Measured on 2026-12-26 and 2026-12-27 by searching the process's own
+memory for a text, in UTF-8 and in wide characters, after the answer was released; no test holds it. The https column
+is TLS 1.3 to a server on the same PC, in a build made for the measurement that took the server's own certificate.
+
+| what | WinHTTP, http | WinHTTP, https | libcurl 8.5.0, http |
+|---|---|---|---|
+| the url | kept | kept | kept |
+| a redirect's target | kept | not measured | kept |
+| request header lines, the authorization included | kept | kept | kept |
+| the body sent | not found | not found | kept |
+| header lines answered, asked for or not | kept | kept | kept |
+| the body answered, a short one | kept | kept | kept |
+| the proxy's password as written | not found | not found | not found |
+| the proxy's user and password in base64 | kept | kept | not measured |
+
+- libcurl over https was not measured.
+- base64 hides nothing: a proxy's password can be read from what WinHTTP keeps.
+- libcurl's receive buffer is handed to the callbacks, but its documentation forbids changing a header line there and
+  does not allow it for the body, so neither is overwritten. The header lines in the list it is given are the one
+  copy it lets the caller reach, and they are overwritten.
+- So a process that must hold no trace of an answer ends once it has used it.
 
 ## Trailers and HEAD
 

@@ -18,13 +18,15 @@
 extern "C" {
 #endif
 
-#define DOWNLOAD_DETAIL_SIZE 1024
+/** Room for the longest detail whole: two urls as a detail tells them, 1024 bytes each, and what is said of them. */
+#define DOWNLOAD_DETAIL_SIZE 2304
 #define DOWNLOAD_NETWORK_FIX "check the network, then try again"
 #define DOWNLOAD_PUBLISHED_FIX "check that the server still publishes this url"
 
 /**
- * One request. `url` is https only. `method` NULL is GET, otherwise 1 to 16 capital letters; a GET carries no body,
- * and a HEAD answer is taken without one. `body` with `body_length` and `content_type` are what a write sends.
+ * One request. `url` is https, or plain http to `localhost`, `127.0.0.1` or `[::1]` alone, which is sent straight there
+ * past any proxy the system or the environment names, but for what `user_listed` adds. `method` NULL is GET, otherwise 1 to 16 capital letters; a GET
+ * carries no body, and a HEAD answer is taken without one. `body` with `body_length` and `content_type` are what a write sends.
  * `header_lines`, NULL-terminated whole `Name: value` lines, are sent on every hop, so they may not carry
  * Authorization, Proxy-Authorization or Cookie. `authorization` is the whole value of an Authorization header.
  * `etag` and `last_modified` are validators a previous answer carried. `deadline_milliseconds` bounds the whole
@@ -38,13 +40,19 @@ extern "C" {
  * belongs there, never in `header_lines`. `hop_check`, appended after those, is asked with `hop_context` for every url
  * a redirect leads to before it is followed, once the rules below allowed it: answering 0 refuses that hop, ending the
  * transfer as REFUSED without contacting it. It runs on the transfer's thread; NULL follows every redirect the rules
- * allow.
+ * allow. `user_listed`, appended after `hop_context`, is 1 when the caller's user listed the address themselves of
+ * every url this request names, or its `hop_check` allows, that is plain http to an address of the private network
+ * (download_travels_in_clear in origin.h). Such a url is refused without it, and a redirect to one without a
+ * `hop_check` is too, unless it stays at the url's own origin; it is sent straight there, past any proxy, and never
+ * through a named one.
  *
  * @implNote A request whose method is not GET is never redirected: a 3xx answers STATUS, so a body is never sent to an
  * address the caller did not name. `authorization` and `secret_header_lines` reach only the scheme, host and port the
  * url names, never a hop a redirect leads elsewhere. A header value or url holding a line break is refused before
  * anything is sent. TLS is always verified against the system's trust store. A request naming a proxy never goes
- * around it: a proxy that refuses the tunnel is REFUSED, and nothing is sent directly or as plain proxying.
+ * around it: a proxy that refuses the tunnel is REFUSED, and nothing is sent directly or as plain proxying. A named
+ * proxy is never handed the Windows user's sign-in, only the credentials the request gives it, and no server is; the
+ * proxy the system's own settings name may be, as a corporate one asks.
  */
 /** A caller's verdict on one redirect target: 1 lets the transfer follow it, 0 refuses it. */
 typedef int (*download_hop_check)(void *context, const char *url);
@@ -73,6 +81,7 @@ typedef struct download_request {
     const char *const *secret_header_lines;
     download_hop_check hop_check;
     void *hop_context;
+    int user_listed;
 } download_request;
 
 typedef enum download_outcome {
@@ -101,7 +110,7 @@ typedef enum download_cut {
 /**
  * What a transfer found. STATUS carries the final status; CUT_OFF its `cut`, and `declared` for a body cut short;
  * TOO_LARGE a body past the byte limit, refused before reading when `declared_known`; REFUSED and the other failures a
- * `detail` and a `fix`. `bytes` and `sha256` are the body taken. `etag` and `last_modified` are the validators the
+ * `detail` and a `fix`; a detail tells the url without its user part, query and fragment. `bytes` and `sha256` are the body taken. `etag` and `last_modified` are the validators the
  * final answer sent; `header_values` holds one value per name the request asked for, in its order, NULL for one not
  * sent. `body` is the body a whole fetch took into memory. `host_unresolved` marks a REFUSED answer whose host name did
  * not resolve; `already_stored` a store answer served without a transfer. Everything allocated is released with
@@ -127,7 +136,11 @@ typedef struct download_answer {
     int already_stored;
 } download_answer;
 
-/** Releases what the answer holds and leaves its members empty; its `size` is kept. */
+/**
+ * Overwrites and frees what the answer holds and leaves its members empty; its `size` is kept. What it holds goes only
+ * here, never to free, and a member the caller points at a block of its own must be NULL again before: see
+ * download_release.
+ */
 void download_answer_release(download_answer *answer);
 
 /**
@@ -159,7 +172,7 @@ typedef struct download_stream {
 void download_fetch_streamed(const download_request *request, const download_stream *stream,
                              download_answer *answer);
 
-/** Whether the test hook has allowed plain http; always 0 in the shipped library. */
+/** Whether the test hook has allowed plain http to every host; always 0 in the shipped library. */
 int download_plain_http_is_allowed(void);
 
 #ifdef __cplusplus

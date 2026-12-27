@@ -19,6 +19,7 @@ typedef SOCKET fixture_socket;
 typedef volatile LONG fixture_flag;
 #else
 #include <arpa/inet.h>
+#include <ifaddrs.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <pthread.h>
@@ -77,6 +78,7 @@ struct http_fixture {
     unsigned served[HTTP_ROUTE_LIMITED_COUNT];
     int is_proxy;
     int ipv6;
+    struct in_addr address;
     http_proxy_mode mode;
     const char *expected;
     fixture_socket listener;
@@ -477,6 +479,9 @@ static void serve_proxy(http_fixture *fixture, fixture_socket connection, const 
                !header_equals(head, "Proxy-Authorization", fixture->expected)) {
         answer_text(connection, "HTTP/1.1 407 Fixture Wants Credentials\r\nProxy-Authenticate: Basic "
                                 "realm=\"fixture\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    } else if (fixture->mode == HTTP_PROXY_WANTS_SIGN_IN) {
+        answer_text(connection, "HTTP/1.1 407 Fixture Wants A Sign-in\r\nProxy-Authenticate: NTLM\r\n"
+                                "Proxy-Authenticate: Negotiate\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     } else if (fixture->mode == HTTP_PROXY_RELAYS || fixture->mode == HTTP_PROXY_CARRIES) {
         relay(fixture, connection, head);
     } else {
@@ -539,7 +544,7 @@ static int open_ipv4(http_fixture *fixture) {
     struct sockaddr_in address;
     memset(&address, 0, sizeof address);
     address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_addr = fixture->address;
     socklen_t size = sizeof address;
     if (bind(fixture->listener, (struct sockaddr *)&address, sizeof address) != 0 ||
         getsockname(fixture->listener, (struct sockaddr *)&address, &size) != 0) {
@@ -607,12 +612,77 @@ static http_fixture *start(http_fixture *fixture) {
 
 static http_fixture *new_fixture(void) {
     http_fixture *fixture = calloc(1, sizeof *fixture);
+    if (fixture != NULL) {
+        fixture->address.s_addr = htonl(INADDR_LOOPBACK);
+    }
     return fixture;
 }
 
 http_fixture *http_fixture_start(const http_route *routes, size_t count) {
     http_fixture *fixture = new_fixture();
     if (fixture == NULL) {
+        return NULL;
+    }
+    fixture->routes = routes;
+    fixture->route_count = count;
+    return start(fixture);
+}
+
+static int is_private(const struct sockaddr *address) {
+    if (address == NULL || address->sa_family != AF_INET) {
+        return 0;
+    }
+    unsigned long bits = ntohl(((const struct sockaddr_in *)(const void *)address)->sin_addr.s_addr);
+    return bits >> 24 == 10 || bits >> 20 == 0xac1 || bits >> 16 == 0xc0a8;
+}
+
+static int write_address(const struct sockaddr *address, char *text, size_t capacity) {
+    const struct in_addr *bytes = &((const struct sockaddr_in *)(const void *)address)->sin_addr;
+    return inet_ntop(AF_INET, bytes, text, (socklen_t)capacity) != NULL;
+}
+
+#if defined(_WIN32)
+int http_fixture_private_address(char *address, size_t capacity) {
+    union {
+        SOCKET_ADDRESS_LIST list;
+        char bytes[4096];
+    } found;
+    WSADATA data;
+    DWORD size = 0;
+    int written = 0;
+    if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
+        return 0;
+    }
+    SOCKET asked = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (asked != INVALID_SOCKET &&
+        WSAIoctl(asked, SIO_ADDRESS_LIST_QUERY, NULL, 0, &found, sizeof found, &size, NULL, NULL) == 0) {
+        for (int index = 0; index < found.list.iAddressCount && !written; index++) {
+            const struct sockaddr *at = found.list.Address[index].lpSockaddr;
+            written = is_private(at) && write_address(at, address, capacity);
+        }
+    }
+    close_socket(asked);
+    return written;
+}
+#else
+int http_fixture_private_address(char *address, size_t capacity) {
+    struct ifaddrs *found = NULL;
+    int written = 0;
+    if (getifaddrs(&found) != 0) {
+        return 0;
+    }
+    for (const struct ifaddrs *at = found; at != NULL && !written; at = at->ifa_next) {
+        written = is_private(at->ifa_addr) && write_address(at->ifa_addr, address, capacity);
+    }
+    freeifaddrs(found);
+    return written;
+}
+#endif
+
+http_fixture *http_fixture_start_on(const char *address, const http_route *routes, size_t count) {
+    http_fixture *fixture = new_fixture();
+    if (fixture == NULL || inet_pton(AF_INET, address, &fixture->address) != 1) {
+        free(fixture);
         return NULL;
     }
     fixture->routes = routes;
@@ -656,7 +726,7 @@ static void wake_listener(const http_fixture *fixture) {
     memset(&address, 0, sizeof address);
     memset(&address6, 0, sizeof address6);
     address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_addr = fixture->address;
     address.sin_port = htons(fixture->port);
     address6.sin6_family = AF_INET6;
     address6.sin6_addr = in6addr_loopback;

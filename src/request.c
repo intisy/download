@@ -24,15 +24,6 @@ int download_plain_http_is_allowed(void) {
     return plain_http_allowed;
 }
 
-int download_is_https_url(const char *url) {
-    return url != NULL && download_starts_with_ignoring_case(url, "https:");
-}
-
-int download_is_network_url(const char *url) {
-    return download_is_https_url(url) ||
-           (url != NULL && plain_http_allowed && download_starts_with_ignoring_case(url, "http:"));
-}
-
 const char *download_request_method(const download_request *request) {
     return request->method != NULL ? request->method : "GET";
 }
@@ -164,6 +155,7 @@ static int is_usable_proxy(const download_request *request) {
     int credentials_whole = (request->proxy_user == NULL) == (request->proxy_password == NULL) &&
                             (request->proxy_user == NULL || strchr(request->proxy_user, ':') == NULL);
     return download_split_proxy(request->proxy, host, sizeof host, &port) && credentials_whole &&
+           !download_is_metadata_url(request->proxy) &&
            download_may_follow(request, NULL, request->url);
 }
 
@@ -174,39 +166,54 @@ static int are_deadlines_usable(const download_request *request) {
            request->connect_milliseconds <= largest;
 }
 
-static void refuse_url(const download_request *request, download_answer *answer) {
+static int refuse_metadata(const char *url, const char *shown_url, download_answer *answer) {
+    if (!download_is_metadata_url(url)) {
+        return 0;
+    }
+    download_refuse(answer, "name the server itself: no request goes to this address, listed or not",
+                    "%s is where a cloud machine hands out its own credentials", shown_url);
+    return 1;
+}
+
+static void refuse_url(const download_request *request, const char *shown_url, download_answer *answer) {
     const char *fix = "name the file by an https url with a host name or address and no blank, control character or "
-                      "credentials, and no loopback host through a proxy";
-    const char *url = request->url == NULL ? "(no url)" : request->url;
+                      "credentials, and no loopback host through a proxy; plain http reaches localhost, 127.0.0.1 and "
+                      "[::1] alone, and an address of the private network when the user listed it: write the address, as in "
+                      "http://192.168.1.5, since a name can lead elsewhere";
     if (request->proxy != NULL) {
-        download_refuse(answer, fix, "%s is not a url a request through the proxy %s may reach", url, request->proxy);
+        char proxy[DOWNLOAD_SHOWN_URL_SIZE];
+        download_refuse(answer, fix, "%s is not a url a request through the proxy %s may reach", shown_url,
+                        download_show_url(request->proxy, proxy));
     } else {
-        download_refuse(answer, fix, "%s is not a usable https url", url);
+        download_refuse(answer, fix, "%s is not a usable url", shown_url);
     }
 }
 
-int download_request_is_usable(const download_request *request, download_answer *answer) {
+int download_request_is_usable(const download_request *request, const char *shown_url, download_answer *answer) {
+    if (refuse_metadata(request->url, shown_url, answer)) {
+        return 0;
+    }
     if (request->url == NULL || !download_may_follow(request, NULL, request->url)) {
-        refuse_url(request, answer);
+        refuse_url(request, shown_url, answer);
         return 0;
     }
     if (!is_usable_body(request) || !are_headers(request)) {
         download_refuse(answer,
                         "name the method in capital letters, give a write its body, every header on one line, and "
                         "a credential in authorization or secret_header_lines",
-                        "the request for %s has an unusable method, body or header", request->url);
+                        "the request for %s has an unusable method, body or header", shown_url);
         return 0;
     }
     if (!are_deadlines_usable(request)) {
         download_refuse(answer, "set a deadline, an idle deadline or both, each at most INT_MAX milliseconds",
-                        "the request for %s sets no usable deadline, so it could wait for ever", request->url);
+                        "the request for %s sets no usable deadline, so it could wait for ever", shown_url);
         return 0;
     }
     if (!is_usable_proxy(request)) {
         download_refuse(answer,
                         "name the proxy as http://host:port, its host a name or an address, with a user and password "
                         "both or neither, for an https url whose host is not this machine's loopback",
-                        "the proxy the request for %s names is not usable", request->url);
+                        "the proxy the request for %s names is not usable", shown_url);
         return 0;
     }
     return 1;

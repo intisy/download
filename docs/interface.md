@@ -8,6 +8,11 @@ so a member appended later never makes an older caller rebuild. The request's fi
 with `download_answer_release` or `download_release`. There is no global state but the test hooks, and every call is
 safe from any thread.
 
+**Every block the library frees is overwritten first**, whole: the body, header lines and values, urls, credentials and
+the buffers they passed through, on a failure as on success (`overwrite_test`). What the caller copied is the caller's,
+and `detail` stands in its own struct. The two stacks keep copies of their own, which the library cannot reach: see
+[platforms.md](platforms.md).
+
 ## One request
 
 `download_request` (`fetch.h`) names the url, the method (NULL is GET), a body with its content type for a write, whole
@@ -15,7 +20,7 @@ safe from any thread.
 the limits, the response header names it wants, an optional proxy with credentials, an optional cancellation token,
 and an optional hop check for redirects. Before anything is sent the library refuses:
 
-- a url that is not https (plain http exists only behind the test hook, compiled out of the shipped library), or that
+- a url that is neither https nor plain http to this machine or a listed private address (see below), or that
   holds a blank, a control character, a backslash or credentials, or whose host is neither a name of letters, digits,
   hyphens and dots nor a literal address in its standard form. A byte past ASCII is refused, since WinHTTP (measured)
   and a libcurl built with IDN map fullwidth `ｌｏｃａｌｈｏｓｔ` or `１２７．０．０．１` onto loopback before they connect, so an
@@ -39,6 +44,37 @@ is is refused whether or not a proxy is named. That rule reads how a host is wri
 resolving to 127.0.0.1 is followed, so a remote server can still lead the client to a local service through one. Both
 stacks follow redirects by hand to hold these rules exactly, whatever the libcurl version. A HEAD request is answered
 without a body, whatever length its answer declares.
+
+## Plain http
+
+Plain http reaches two places and nothing on the internet:
+
+- **this machine**: the hosts `localhost`, `127.0.0.1` and `[::1]`, compared as an origin's host is, so `LOCALHOST` and
+  `[0:0:0:0:0:0:0:1]` count and `localhost.`, `x.localhost`, `127.0.0.2`, `0.0.0.0` and `[::ffff:127.0.0.1]` do not;
+- **an address of the private network the user listed**, which the caller says by setting `user_listed`: IPv4 10/8,
+  172.16/12, 192.168/16 and link-local 169.254/16, IPv6 `fc00::/7` and link-local `fe80::/10`. It is written as the
+  address. A name such as `nas.local` stays https only, since it can resolve to any machine, and so does an IPv4 address
+  inside an IPv6 one. An IPv6 zone is no part of a host the library reads.
+
+**Four addresses are refused by any scheme, listed or not, as a proxy too**: 169.254.169.254, 169.254.170.2,
+`fd00:ec2::254` and `fd20:ce::254`, where a cloud machine hands its own credentials to whoever asks
+(`download_is_metadata_url`). Every other link-local address stays, since a directly cabled device has one.
+
+**Everything sent to a private address, a key included, can be read by other devices in that network.**
+`download_travels_in_clear` (`origin.h`) answers whether a url is one, for whoever shows it to the user.
+
+Such a request is sent straight to its address: never through a proxy the system or the environment names, which would
+carry it further in clear text, and never through a named one, which is refused. Over libcurl the address is compared as
+the socket is opened with the one the url writes (for `localhost`, any loopback one, since an older libcurl asks the
+resolver). WinHTTP is handed the address itself, which it looks up nowhere; `localhost` Windows resolves itself, which
+only its hosts file, an administrator's, can change.
+
+A redirect never leads from https to plain http, whatever the hosts, nor from plain http to any other host than these. One
+to a private address is followed only with `user_listed` and only where the `hop_check` allows it, or, without a
+`hop_check`, to the url's own origin.
+
+`download_may_request` (`origin.h`) answers whether a request may take a url nobody listed, for a caller that keeps a list
+of them. The test hook lifts the host rule, and is compiled out of the shipped library.
 
 ## Origins
 
@@ -78,7 +114,9 @@ Every answer carries `bytes` and `sha256` of the body taken, and the final answe
 sets only this one), and `connect_milliseconds` the connection (15 seconds when 0, never past the deadline). A
 CUT_OFF answer says which ended it in `cut`: SHORT (fewer bytes than the declared length), DEADLINE, IDLE or CONNECT.
 `limited` with `byte_limit` bounds the body: a declared length past it is refused as TOO_LARGE before a byte of the
-body is read, and an undeclared body is stopped at the limit.
+body is read, and an undeclared body is stopped at the limit. A whole fetch reserves at most 1 MiB on the word of a
+declared length and doubles from there as bytes arrive, so a server that declares much and sends little costs little
+(`memory_test`).
 
 ## Response headers by name
 
@@ -98,8 +136,18 @@ machine's loopback is refused unsent, however the address is spelled (localhost,
 `[0:0:0:0:0:0:0:1]`, `[::]`, `[::ffff:7f00:1]` and every other IPv6 form of loopback, unspecified or IPv4-mapped
 127/8), and so is a redirect to one, since WinHTTP goes to loopback directly whatever proxy it is given (see
 [platforms.md](platforms.md)). Which proxy a request uses is the caller's decision. With no proxy named the system's
-own applies: WinHTTP's settings, a PAC script's or WPAD's included, or libcurl's `HTTPS_PROXY` and `NO_PROXY`; a proxy
-the system or the environment names is held to the same tunnel rules.
+own applies: WinHTTP's settings, a PAC script's or WPAD's included, or libcurl's `HTTPS_PROXY` and `NO_PROXY`, but
+for plain http, which takes none; a proxy the system or the environment names is held to the same tunnel rules.
+
+**The Windows user's sign-in** is handed to no server, whatever its scheme, host or place on a bypass list, and to no
+proxy a request names, which gets the credentials given with it and nothing else: a proxy may come from any list. The
+proxy the system's own settings name may be handed it, since that is how a corporate proxy knows its users. How each
+Windows is held to that is in [platforms.md](platforms.md).
+
+## What a detail tells
+
+An answer's `detail` is written to logs, so it tells a url without its user part, query and fragment, where a key may
+sit; the path stays. Of a url the library does not take, only what surely follows a user part is told.
 
 ## The verified store
 

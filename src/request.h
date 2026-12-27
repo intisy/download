@@ -15,14 +15,11 @@ const char *download_request_method(const download_request *request);
 
 int download_request_is_head(const download_request *request);
 
-/** Whether url's scheme is https, or http while the test hook allows it; the scheme only, case aside. */
-int download_is_network_url(const char *url);
-
-/** Whether url's scheme is https, case aside. */
-int download_is_https_url(const char *url);
-
-/** Checks a full-shape request before anything is sent; 0 with the answer REFUSED naming what is wrong. */
-int download_request_is_usable(const download_request *request, download_answer *answer);
+/**
+ * Checks a full-shape request before anything is sent; 0 with the answer REFUSED naming what is wrong, the url as
+ * `shown_url` tells it.
+ */
+int download_request_is_usable(const download_request *request, const char *shown_url, download_answer *answer);
 
 /**
  * The proxy's host as the stacks are given it, a name or `[...]` IPv6 literal, and its port, from `http://host:port`;

@@ -4,22 +4,35 @@
 /**
  * @file
  * Test hooks, defined only when DOWNLOAD_TEST_HOOKS is set, which only the download_test_hooks library does: the shipped
- * library carries none of these symbols, so it refuses http: always and can fail no allocation on purpose.
+ * library carries none of these symbols, so it takes http: to loopback alone and can fail no allocation on purpose.
  */
 
+#include <stddef.h>
 #include <stdint.h>
 
 /**
- * Lets the transport take plain http: urls, which only a loopback test fixture serves, since it carries no TLS, directly
+ * Lets the transport take plain http: urls to any host, where the shipped library takes them to loopback alone, directly
  * and through a named proxy, so a test can carry a request through a proxy fixture to a server it can answer without
  * TLS. A loopback host is still never reached through a proxy.
  */
 void download_allow_plain_http(int allowed);
 
-/** Makes the given allocation from now fail, 1 being the next; 0 disarms. Resets the attempt count either way. */
+/** Makes the given allocation from now fail, 1 being the next; 0 disarms. Starts the two counts below anew either way. */
 void download_fail_allocation_at(uint64_t attempt);
 
 uint64_t download_allocation_attempts(void);
+
+/** The most bytes any one allocation asked for. */
+size_t download_largest_allocation(void);
+
+/**
+ * From now on looks into every block the library releases, as it is freed, for `text`, in UTF-8 and in wide characters.
+ * The text, of at most 64 characters, stays the caller's; NULL ends it. Resets the count either way.
+ */
+void download_watch_for(const char *text);
+
+/** How many blocks were freed while they still held the watched text. */
+uint64_t download_released_with_text(void);
 
 /** Names every partial file `<destination's folder>.download-<suffix>.partial`, so a test can plant a link there; NULL restores it. */
 void download_use_partial_suffix(const char *suffix);
@@ -31,16 +44,28 @@ void download_use_partial_suffix(const char *suffix);
  */
 void download_windows_close_at(int point);
 
+/**
+ * Wakes the thread whose wait for the server ran out only once what it waited for has come, as a loaded PC may, or after
+ * a minute; 0 wakes it at once.
+ */
+void download_windows_wake_late(int late);
+
 #define DOWNLOAD_CLOSE_AFTER_RECEIVE 1
 #define DOWNLOAD_CLOSE_AFTER_EXCHANGE 2
 
 #include <wchar.h>
 
 /**
- * Stands in for the proxy the system's settings would name, for a request that names none: host_and_port, as WinHTTP
- * reads a named proxy; NULL restores the system's own.
+ * Makes WinHTTP seem to refuse the first `count` options that withhold the Windows user's sign-in, as an older Windows
+ * may refuse the first; 0 restores them.
  */
-void download_windows_use_system_proxy(const wchar_t *host_and_port);
+void download_windows_refuse_sign_in_options(int count);
+
+/**
+ * Stands in for the proxy the system's settings would name, for a request that names none: host_and_port, as WinHTTP
+ * reads a named proxy, and the bypass list beside it, NULL for none; host_and_port NULL restores the system's own.
+ */
+void download_windows_use_system_proxy(const wchar_t *host_and_port, const wchar_t *bypass);
 #else
 /** Forgets any loaded libcurl and makes the next fetch open library_name instead of the platform's own; NULL restores it. */
 void download_curl_use_library(const char *library_name);

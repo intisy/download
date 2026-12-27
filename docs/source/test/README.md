@@ -3,13 +3,16 @@ The tests. Every rule of the design is a test against `http_fixture.c`, a loopba
 <!-- generated: source-children -->
 - [CMakeLists.txt](../../../test/CMakeLists.txt) - one executable per test, which library each links (the shipped one or the test-hooks one), and the stand-in libcurl
 - [check.h](../../../test/check.h) - the CHECK macro and the summary each test ends with
-- [fake_curl.c](../../../test/fake_curl.c) - a stand-in libcurl that reports a stopped transfer as macOS does and any version a test names
+- [fake_curl.c](../../../test/fake_curl.c) - a stand-in libcurl that reports a stopped transfer as macOS does, any version a test names, and localhost resolved elsewhere
 - [file_test.c](../../../test/file_test.c) - the file path: the pinned hash, the partial file never left, the destination kept on every failure
 - [http_fixture.c](../../../test/http_fixture.c) - the loopback server and CONNECT proxy
 - [http_fixture.h](../../../test/http_fixture.h) - the routes and proxy modes a test describes
-- [memory_test.c](../../../test/memory_test.c) - every allocation a fetch makes, failed one at a time, answers OUT_OF_MEMORY carrying nothing
+- [lateness.h](../../../test/lateness.h) - how late this PC wakes a thread, so a check of time that failed then is run again
+- [memory_test.c](../../../test/memory_test.c) - every allocation a fetch makes, failed one at a time, answers OUT_OF_MEMORY carrying nothing; a declared length reserves no more than a step
 - [network_test.c](../../../test/network_test.c) - a pinned file fetched over the real stack, directly and through a relayed tunnel
 - [origin_test.c](../../../test/origin_test.c) - the public origin reader through its header alone: the text of an origin, a refused url, one that does not fit, and two urls compared
+- [overwrite_test.c](../../../test/overwrite_test.c) - every place of a request and an answer holding a secret in turn, and no block freed with it
+- [plain_proxy_test.c](../../../test/plain_proxy_test.c) - the plain http hook through a named proxy: carried with it on, refused unsent with it off
 - [proxy_test.c](../../../test/proxy_test.c) - the tunnel the proxy cannot read, a refused tunnel, credentials, and every proxy that is refused
 - [request_support.h](../../../test/request_support.h) - building a request and an empty answer
 - [request_test.c](../../../test/request_test.c) - the url rules both stacks share: origins, loopback, and what a proxied request may follow
@@ -17,10 +20,10 @@ The tests. Every rule of the design is a test against `http_fixture.c`, a loopba
 - [scratch.h](../../../test/scratch.h) - those scratch helpers
 - [sha256_test.c](../../../test/sha256_test.c) - SHA-256 against the FIPS vectors
 - [shipped_hook_probe.c](../../../test/shipped_hook_probe.c) - a call to a test hook, linked against the shipped library to prove it carries none
-- [shipped_test.c](../../../test/shipped_test.c) - the shipped library refusing plain http and other schemes
+- [shipped_test.c](../../../test/shipped_test.c) - the shipped library taking plain http to the three loopback hosts and a listed private address, past any proxy, refusing it elsewhere, and telling no secret of a url
 - [store_test.c](../../../test/store_test.c) - two processes fetching one hash download it once, and a store file holding other bytes is removed
 - [stream_test.c](../../../test/stream_test.c) - chunks as they arrive, a stop from the sink and from a token, the idle cut, and the limit on a stream
-- [system_proxy_test.c](../../../test/system_proxy_test.c) - on Windows, a system proxy's refusal of the tunnel answered as a refusal, not the target's status
+- [system_proxy_test.c](../../../test/system_proxy_test.c) - on Windows, a system proxy's refusal of the tunnel answered as a refusal, not the target's status, plain http sent past it, and the Windows sign-in handed to it alone
 - [thread_support.h](../../../test/thread_support.h) - starting and joining a thread on both platforms
 - [transport_test.c](../../../test/transport_test.c) - the transport rules lifted from naula: validators, statuses, deadlines, redirects, writes, headers
 <!-- end generated -->

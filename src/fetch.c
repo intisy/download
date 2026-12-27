@@ -22,13 +22,16 @@ void download_run(const download_request *request, download_answer *answer, cons
     if (download_cancel_claim(state.request.cancel) == CANCEL_BUSY) {
         download_refuse(answer, "give each transfer a token of its own",
                         "the token the request for %s names is already in use by another transfer",
-                        state.request.url);
+                        state.shown_url);
     } else {
         run_claimed(&state);
         download_cancel_unclaim(state.request.cancel);
     }
     transfer_finish(&state);
 }
+
+/** The most bytes a declared length alone reserves: a server can declare far more than it sends. */
+#define MOST_RESERVED ((size_t)1024 * 1024)
 
 typedef struct memory_body {
     download_answer *answer;
@@ -63,7 +66,8 @@ static transfer_stop memory_head(void *context, long status, const char *const *
     (void)values;
     (void)count;
     int reserves = status >= 200 && status <= 299 && declared_known && declared > 0 && declared <= body->limit;
-    return !reserves || grow(body, (size_t)declared) ? STOP_NONE : STOP_OUT_OF_MEMORY;
+    size_t reserved = declared < MOST_RESERVED ? (size_t)declared : MOST_RESERVED;
+    return !reserves || grow(body, reserved) ? STOP_NONE : STOP_OUT_OF_MEMORY;
 }
 
 static transfer_stop memory_bytes(void *context, const uint8_t *bytes, size_t length) {
@@ -93,7 +97,7 @@ void download_fetch_into_memory(const download_request *request, download_answer
         transfer state;
         if (transfer_start(&state, request, answer, &consumer)) {
             download_refuse(answer, "set a byte limit the memory can hold for a whole fetch",
-                            "the request for %s sets no byte limit a whole fetch can hold", request->url);
+                            "the request for %s sets no byte limit a whole fetch can hold", state.shown_url);
         }
         return;
     }
@@ -142,7 +146,7 @@ void download_fetch_streamed(const download_request *request, const download_str
         transfer state;
         if (transfer_start(&state, request, answer, &consumer)) {
             download_refuse(answer, "send a stream whose size covers its first shape",
-                            "the stream for %s is smaller than its first shape", request->url);
+                            "the stream for %s is smaller than its first shape", state.shown_url);
         }
         return;
     }

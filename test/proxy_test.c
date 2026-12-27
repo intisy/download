@@ -9,6 +9,7 @@
 
 #include "check.h"
 #include "download/fetch.h"
+#include "environment_support.h"
 #include "http_fixture.h"
 #include "request_support.h"
 
@@ -241,14 +242,13 @@ static void a_proxy_that_is_not_an_http_host_and_port_is_refused(void) {
 }
 
 /**
- * libcurl reads NO_PROXY from the environment, and "*" there would send every request around its proxy; a named proxy
- * must hold whatever the environment says, so every test here runs under it.
+ * "*" in NO_PROXY would send every request around its proxy; a named proxy must hold whatever the environment says, so
+ * every test here runs under it.
  */
 static void ask_the_environment_to_bypass_every_proxy(void) {
-#if !defined(_WIN32)
-    setenv("NO_PROXY", "*", 1);
-    setenv("no_proxy", "*", 1);
-#endif
+    clear_proxy_environment();
+    set_variable("NO_PROXY", "*");
+    set_variable("no_proxy", "*");
 }
 
 int main(void) {

@@ -14,6 +14,39 @@ the pinned file arrives whole and verified against the real host's certificate w
 and TLS records (`network_test`). WinHTTP takes the proxy per request through `WINHTTP_OPTION_PROXY`; libcurl through
 `CURLOPT_PROXY` with `CURLOPT_HTTPPROXYTUNNEL`, and an empty `CURLOPT_NOPROXY` so no `NO_PROXY` can route around it.
 
+## Which proxy a request takes
+
+The first of these that says something, asked anew for every redirect:
+
+1. the proxy the request names;
+2. none, for this machine however it is written, `https://localhost` included, and for plain http;
+3. none, for a host `NO_PROXY` lists;
+4. the proxy `HTTPS_PROXY` names, else the one `ALL_PROXY` names;
+5. on Windows the system's own, a PAC script's or WPAD's included; elsewhere none.
+
+The variables mean the same on every system, since `proxy.c` reads them and neither stack does. The rules are libcurl's
+([its variables](https://curl.se/libcurl/c/libcurl-env.html),
+[`NO_PROXY`](https://curl.se/libcurl/c/CURLOPT_NOPROXY.html)), read 2026-12-27 in the sources of 8.5.0 and 8.24.0;
+`environment_proxy_test` holds them.
+
+- **Names**: `https_proxy`, `HTTPS_PROXY`, `all_proxy`, `ALL_PROXY`, and `no_proxy` before `NO_PROXY`. Windows knows no
+  difference between the two spellings. An empty variable is as one that is not set. `http_proxy` and `HTTP_PROXY` are
+  never read: they name the proxy of plain http, which takes none.
+- **A proxy** is `scheme://user:password@host:port`, only the host required. Without a scheme it is `http`; without a
+  port 1080, or 443 for `https`. The user and the password are percent-decoded, and a `%` that encodes nothing stands for
+  itself. `http` works everywhere; `https`, `socks4`, `socks4a`, `socks5` and `socks5h` only through libcurl, since
+  WinHTTP speaks to an http proxy alone.
+- **`NO_PROXY`** is a list with commas or blanks between its entries. `*` alone means every host; inside a list it means
+  nothing. `example.com`, with or without a dot before it, means that host and every host below it, at any port; an
+  entry with a port matches nothing. An address is compared as an address, an IPv6 one written without brackets, and
+  `10.0.0.0/8` means a network. It counts for the system's proxy too, not for one the request names.
+- **A value that cannot be used is refused**, naming the variable and never its value, and nothing is sent: no direct
+  connection and no other proxy takes its place. This is stricter than libcurl, which connects to a cloud machine's
+  credential address, and to the host `user` for a password with a `/` in it.
+- **What libcurl reports of a value it cannot read holds the password** (`Unsupported proxy syntax in '...'`, measured
+  with 8.19.0). That is one reason why it is never left to read one; the other is that networks in `NO_PROXY` count only
+  since 7.86.
+
 ## Where each stack would go around a proxy, and what stops it
 
 - **WinHTTP goes straight to a loopback host** whatever proxy is named, with no bypass list and with `<-loopback>`
@@ -36,9 +69,10 @@ and TLS records (`network_test`). WinHTTP takes the proxy per request through `W
 
 Measured 2026-12-22 on the same Windows 11 and Ubuntu 24.04.
 
-- **libcurl sends plain http to loopback through the environment's proxy**: with `http_proxy` set, a request to
-  `http://127.0.0.1` reached the proxy, headers included. `CURLOPT_PROXY` is set empty for one, which overrides every
-  proxy variable (`shipped_test`).
+- **libcurl left to itself sends requests to loopback through the environment's proxy**: with `http_proxy` set, one to
+  `http://127.0.0.1` reached the proxy, headers included, and with `HTTPS_PROXY` one to `https://localhost` did.
+  `CURLOPT_PROXY` is set empty for every hop that takes no proxy, which overrides every proxy variable (`shipped_test`,
+  `environment_proxy_test`).
 - **An older libcurl resolves `localhost`** as any name, which no version at hand does; a stand-in libcurl that
   resolves it to 192.0.2.7 is given no socket (`transport_test`).
 
@@ -50,9 +84,9 @@ the system proxy's bypass list, and for any proxy, named or the system's.
 
 | hop | what is set | who may be handed the sign-in |
 |---|---|---|
-| through no proxy of the request's, any url but a plain http one | autologon policy `PROXY_ONLY` (3) | the system's own proxy |
-| through a named proxy given credentials | the same | nobody: the proxy is sent its Basic credentials alone |
-| through a named proxy given none, and plain http | `WINHTTP_DISABLE_AUTHENTICATION` | nobody |
+| through the system's own proxy, or past it by its bypass list | autologon policy `PROXY_ONLY` (3) | the system's own proxy |
+| through a proxy the request or a variable names, given credentials | the same | nobody: the proxy is sent its Basic credentials alone |
+| through such a proxy given none, and through no proxy | `WINHTTP_DISABLE_AUTHENTICATION` | nobody |
 | any, where Windows refuses the policy | `WINHTTP_DISABLE_AUTHENTICATION` | nobody |
 
 Where Windows takes neither, the request is refused unsent, saying so. The last row costs a sign-in to a corporate proxy, and a named
@@ -84,7 +118,8 @@ Each cell is five requests, measured 2026-12-27 on Windows 11 build 26300:
   [option flags](https://learn.microsoft.com/en-us/windows/win32/winhttp/option-flags) page, read 2026-12-27: of a host
   with both kinds of address the first IPv6 one gets 300 ms, then the first IPv4 one the whole connect timeout, then the
   IPv6 one again with the whole timeout. This holds for every host, not for localhost alone. A closed port on this
-  machine was given up well before the 300 ms.
+  machine was given up well before the 300 ms. So where IPv6 needs longer than 300 ms and IPv4 swallows every packet,
+  the connection comes only after the 300 ms and the whole connect timeout.
 - **The page names no Windows version for it.** A Windows that does not know the option refuses it, which is ignored:
   the request connects as before (`transport_test`, the refusal through a test hook).
 - **libcurl does this by itself**: curl for Windows 8.23.0 connected in 2 ms and 8.19.0 in 204 to 208 ms, the delay it

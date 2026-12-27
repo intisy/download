@@ -10,6 +10,7 @@
 
 #include "check.h"
 #include "download/fetch.h"
+#include "environment_support.h"
 #include "hooks.h"
 #include "http_fixture.h"
 #include "lateness.h"
@@ -735,38 +736,6 @@ static void a_handle_the_deadline_closed_is_never_read_and_a_settled_answer_stan
     http_fixture_free(server);
 }
 #else
-static void clear_proxy_environment(void) {
-    const char *names[] = {"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy",
-                           "ALL_PROXY",  "no_proxy",   "NO_PROXY"};
-    for (size_t index = 0; index < sizeof names / sizeof names[0]; index++) {
-        unsetenv(names[index]);
-    }
-}
-
-static void libcurl_honours_https_proxy_and_no_proxy_when_none_is_named(void) {
-    http_fixture *proxy = http_fixture_start_proxy(HTTP_PROXY_REFUSES, NULL);
-    CHECK(proxy != NULL);
-    if (proxy == NULL) {
-        return;
-    }
-    char proxy_url[64];
-    snprintf(proxy_url, sizeof proxy_url, "http://127.0.0.1:%u", (unsigned)http_fixture_port(proxy));
-    setenv("HTTPS_PROXY", proxy_url, 1);
-    download_answer through = fetch("https://catalog.invalid/index.json", NULL, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
-    CHECK(through.outcome == DOWNLOAD_REFUSED && strstr(through.detail, "502") != NULL);
-    setenv("NO_PROXY", "catalog.invalid", 1);
-    download_answer past = fetch("https://catalog.invalid/index.json", NULL, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
-    CHECK(past.outcome == DOWNLOAD_REFUSED && past.host_unresolved);
-    unsetenv("NO_PROXY");
-    unsetenv("HTTPS_PROXY");
-    char *log = http_fixture_stop(proxy);
-    http_fixture_free(proxy);
-    CHECK(log != NULL && occurrences(log, "CONNECT catalog.invalid:443 HTTP/1.1") == 1);
-    free(log);
-    download_answer_release(&through);
-    download_answer_release(&past);
-}
-
 static void a_stopped_transfer_is_settled_by_its_own_flag_whatever_libcurl_reports(void) {
     download_curl_use_library(DOWNLOAD_FAKE_CURL);
     download_answer answer = fetch("https://forge.invalid/refused", NULL, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
@@ -842,9 +811,7 @@ static void a_linux_without_libcurl_is_refused_naming_the_package(void) {
 #endif
 
 int main(void) {
-#if !defined(_WIN32)
     clear_proxy_environment();
-#endif
     prepare_body();
     download_allow_plain_http(1);
     run_against_the_server();
@@ -867,7 +834,6 @@ int main(void) {
     a_handle_the_deadline_closed_is_never_read_and_a_settled_answer_stands();
     localhost_is_reached_on_either_loopback_without_a_wait();
 #else
-    libcurl_honours_https_proxy_and_no_proxy_when_none_is_named();
     a_stopped_transfer_is_settled_by_its_own_flag_whatever_libcurl_reports();
     plain_http_is_sent_to_no_address_but_the_urls();
     a_libcurl_older_than_7_54_is_refused();

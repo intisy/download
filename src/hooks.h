@@ -69,6 +69,12 @@ void download_windows_refuse_sign_in_options(int count);
  * reads a named proxy, and the bypass list beside it, NULL for none; host_and_port NULL restores the system's own.
  */
 void download_windows_use_system_proxy(const wchar_t *host_and_port, const wchar_t *bypass);
+
+/**
+ * Has WinHTTP look up `name` in place of every url's own host, so a test's listener on this machine is reached under a
+ * name no rule reads as this machine; NULL restores it.
+ */
+void download_windows_resolve_as(const wchar_t *name);
 #else
 /** Forgets any loaded libcurl and makes the next fetch open library_name instead of the platform's own; NULL restores it. */
 void download_curl_use_library(const char *library_name);

@@ -34,7 +34,8 @@ extern "C" {
  * seconds, never past the deadline); 0 sets none for the first two, at least one of them must be set, and none may
  * pass INT_MAX. `limited` with `byte_limit` bounds the body. `response_header_names`, NULL-terminated, are the headers
  * the answer carries by name. `proxy`, an `http://host:port` whose host is a name or a literal address, carries the
- * request through a CONNECT tunnel, with `proxy_user` and `proxy_password` sent as Basic credentials when given.
+ * request through a CONNECT tunnel, with `proxy_user` and `proxy_password` sent as Basic credentials when given. NULL
+ * takes the proxy the variables HTTPS_PROXY, ALL_PROXY and NO_PROXY name, else the system's own (docs/platforms.md).
  * `cancel`, when not NULL, stops the transfer from another thread. The first shape ends at `cancel`.
  * `secret_header_lines`, appended after it, are whole lines held to the rule `authorization` is held to: an API key
  * belongs there, never in `header_lines`. `hop_check`, appended after those, is asked with `hop_context` for every url
@@ -50,8 +51,9 @@ extern "C" {
  * address the caller did not name. `authorization` and `secret_header_lines` reach only the scheme, host and port the
  * url names, never a hop a redirect leads elsewhere. A header value or url holding a line break is refused before
  * anything is sent. TLS is always verified against the system's trust store. A request naming a proxy never goes
- * around it: a proxy that refuses the tunnel is REFUSED, and nothing is sent directly or as plain proxying. A named
- * proxy is never handed the Windows user's sign-in, only the credentials the request gives it, and no server is; the
+ * around it: a proxy that refuses the tunnel is REFUSED, and nothing is sent directly or as plain proxying. Such a
+ * proxy, or one a variable names, is never handed the Windows user's sign-in, only the credentials given with it, and no
+ * server is; the
  * proxy the system's own settings name may be, as a corporate one asks.
  */
 /** A caller's verdict on one redirect target: 1 lets the transfer follow it, 0 refuses it. */

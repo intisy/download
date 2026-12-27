@@ -12,6 +12,15 @@
 void download_transport_run(transfer *state);
 
 /**
+ * The text of an environment variable to release, NULL when it is empty or not set, or with *out_of_memory set to 1
+ * when memory ran out. One definition per platform.
+ */
+char *download_environment_text(const char *name, int *out_of_memory);
+
+/** Whether the stack can speak to a proxy of `scheme`, one of proxy.c's. One definition per platform. */
+int download_transport_takes_proxy(const char *scheme);
+
+/**
  * Starts a transfer of request into consumer, runs it and settles the answer, with the request's token claimed for
  * its length; what every public fetch goes through.
  */

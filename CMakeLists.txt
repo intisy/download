@@ -30,7 +30,7 @@ else()
     set(download_platform_libraries ${CMAKE_DL_LIBS} Threads::Threads)
 endif()
 set(download_sources src/memory.c src/sha256.c src/text.c src/address.c src/url.c src/cancel.c src/request.c
-    src/transfer.c src/fetch.c src/file.c src/store.c ${download_platform_sources})
+    src/proxy.c src/transfer.c src/fetch.c src/file.c src/store.c ${download_platform_sources})
 
 function(download_library name)
     target_include_directories(${name} PUBLIC include PRIVATE src)

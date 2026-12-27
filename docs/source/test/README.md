@@ -3,6 +3,8 @@ The tests. Every rule of the design is a test against `http_fixture.c`, a loopba
 <!-- generated: source-children -->
 - [CMakeLists.txt](../../../test/CMakeLists.txt) - one executable per test, which library each links (the shipped one or the test-hooks one), and the stand-in libcurl
 - [check.h](../../../test/check.h) - the CHECK macro and the summary each test ends with
+- [environment_proxy_test.c](../../../test/environment_proxy_test.c) - the proxy variables: one table of names, values and NO_PROXY entries for both stacks, and no password told or left in freed memory
+- [environment_support.h](../../../test/environment_support.h) - setting and clearing the proxy variables of the test's own process
 - [fake_curl.c](../../../test/fake_curl.c) - a stand-in libcurl that reports a stopped transfer as macOS does, any version a test names, and localhost resolved elsewhere
 - [file_test.c](../../../test/file_test.c) - the file path: the pinned hash, the partial file never left, the destination kept on every failure
 - [http_fixture.c](../../../test/http_fixture.c) - the loopback server and CONNECT proxy

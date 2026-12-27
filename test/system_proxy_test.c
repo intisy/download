@@ -6,6 +6,7 @@
 
 #include "check.h"
 #include "download/fetch.h"
+#include "environment_support.h"
 #include "hooks.h"
 #include "http_fixture.h"
 #include "request_support.h"
@@ -127,23 +128,25 @@ static void a_named_proxy_given_credentials_is_handed_those_alone(void) {
 
 /**
  * An origin on the bypass list of the system's proxy counts to WinHTTP as the intranet, which it signs in to unasked.
- * The plain http hook stands in for TLS, on a loopback address no rule names.
+ * The plain http hook stands in for TLS, under a name no rule reads as this machine.
  */
 static char *fetch_origin_past_the_system_proxy(download_outcome *outcome, char *detail) {
     static const http_route route = {"/file", 401, "WWW-Authenticate: NTLM\r\nWWW-Authenticate: Negotiate\r\n", "no", 2,
                                      HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL};
-    http_fixture *server = http_fixture_start_on("127.0.0.2", &route, 1);
+    http_fixture *server = http_fixture_start(&route, 1);
     CHECK(server != NULL);
     if (server == NULL) {
         return NULL;
     }
     char url[128];
-    url_of(url, sizeof url, "127.0.0.2", http_fixture_port(server), "/file");
+    url_of(url, sizeof url, "intranet.invalid", http_fixture_port(server), "/file");
     download_request request = limited_request_for(url, 5000, 16);
     download_answer answer = empty_answer();
     download_allow_plain_http(1);
-    download_windows_use_system_proxy(L"127.0.0.1:9", L"127.0.0.2");
+    download_windows_use_system_proxy(L"127.0.0.1:9", L"intranet.invalid");
+    download_windows_resolve_as(L"127.0.0.1");
     download_fetch_into_memory(&request, &answer);
+    download_windows_resolve_as(NULL);
     download_windows_use_system_proxy(NULL, NULL);
     download_allow_plain_http(0);
     *outcome = answer.outcome;
@@ -230,7 +233,54 @@ static void a_plain_http_server_is_never_handed_the_windows_sign_in(void) {
     http_fixture_free(server);
 }
 
+/** Fetches `url` with `proxy` standing in for the system's; how many connections it saw. */
+static unsigned connections_to_the_system_proxy(const char *url, const wchar_t *bypass, char *detail) {
+    http_fixture *proxy = http_fixture_start_proxy(HTTP_PROXY_REFUSES, NULL);
+    wchar_t name[64];
+    name_system_proxy(proxy, name, sizeof name / sizeof name[0]);
+    download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, 16);
+    download_answer answer = empty_answer();
+    download_windows_use_system_proxy(name, bypass);
+    download_fetch_into_memory(&request, &answer);
+    download_windows_use_system_proxy(NULL, NULL);
+    CHECK(answer.outcome == DOWNLOAD_REFUSED);
+    snprintf(detail, DOWNLOAD_DETAIL_SIZE, "%s", answer.detail);
+    download_answer_release(&answer);
+    unsigned connections = http_fixture_connections(proxy);
+    free(http_fixture_stop(proxy));
+    http_fixture_free(proxy);
+    return connections;
+}
+
+static void the_variables_win_over_the_system_proxy(void) {
+    char detail[DOWNLOAD_DETAIL_SIZE];
+    http_fixture *other = http_fixture_start_proxy(HTTP_PROXY_WANTS_SIGN_IN, NULL);
+    char url[64];
+    snprintf(url, sizeof url, "http://127.0.0.1:%u", (unsigned)http_fixture_port(other));
+    set_variable("HTTPS_PROXY", "");
+    CHECK(connections_to_the_system_proxy(TUNNELLED_URL, NULL, detail) > 0);
+    set_variable("NO_PROXY", "tunnel-target.invalid");
+    CHECK(connections_to_the_system_proxy(TUNNELLED_URL, NULL, detail) == 0);
+    set_variable("NO_PROXY", NULL);
+    set_variable("HTTPS_PROXY", "no proxy");
+    CHECK(connections_to_the_system_proxy(TUNNELLED_URL, NULL, detail) == 0);
+    CHECK(strstr(detail, "HTTPS_PROXY") != NULL && strstr(detail, "was not sent") != NULL);
+    set_variable("HTTPS_PROXY", url);
+    CHECK(connections_to_the_system_proxy(TUNNELLED_URL, NULL, detail) == 0 && http_fixture_connections(other) > 0);
+    CHECK(strstr(detail, "HTTPS_PROXY") != NULL && strstr(detail, "407") != NULL);
+    set_variable("HTTPS_PROXY", NULL);
+    expect_sign_in("a proxy a variable names", http_fixture_stop(other), 0);
+    http_fixture_free(other);
+}
+
+static void this_machine_is_never_reached_through_the_system_proxy(void) {
+    char detail[DOWNLOAD_DETAIL_SIZE];
+    CHECK(connections_to_the_system_proxy("https://127.0.0.1:9/file", L"<-loopback>", detail) == 0);
+    CHECK(connections_to_the_system_proxy("https://localhost:9/file", L"<-loopback>", detail) == 0);
+}
+
 int main(void) {
+    clear_proxy_environment();
     a_plain_http_request_never_goes_through_the_system_proxy();
     a_plain_http_server_is_never_handed_the_windows_sign_in();
     a_listed_private_address_is_never_reached_through_the_system_proxy();
@@ -239,5 +289,7 @@ int main(void) {
     an_origin_past_the_system_proxy_is_never_handed_the_windows_sign_in();
     a_windows_without_the_proxy_only_policy_signs_in_to_nothing();
     a_system_proxy_refusing_the_tunnel_is_a_refusal_not_the_target_status();
+    the_variables_win_over_the_system_proxy();
+    this_machine_is_never_reached_through_the_system_proxy();
     return check_summary("system_proxy_test");
 }

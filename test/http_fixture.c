@@ -326,6 +326,10 @@ static void answer_route(http_fixture *fixture, fixture_socket connection, const
         return;
     }
     head_of(route, text, sizeof text);
+    if (strncmp(head, "HEAD ", 5) == 0) {
+        send_all(connection, text, strlen(text));
+        return;
+    }
     if (route->declared_length == HTTP_ROUTE_DRIP) {
         drip(fixture, connection, text, strlen(text), route->stall_milliseconds);
         drip(fixture, connection, route->body == NULL ? "" : route->body, route->body_length,
@@ -352,6 +356,25 @@ static void record_until_quiet(http_fixture *fixture, fixture_socket connection)
         struct timeval wait = {1, 0};
         if (select((int)connection + 1, &readable, NULL, NULL, &wait) <= 0) {
             return;
+        }
+        int received = (int)recv(connection, buffer, sizeof buffer, 0);
+        if (received <= 0) {
+            return;
+        }
+        record_tunnel(fixture, buffer, (size_t)received);
+    }
+}
+
+/** Records whatever the client sends and answers nothing, until the client has gone or the fixture stops. */
+static void record_until_gone(http_fixture *fixture, fixture_socket connection) {
+    char buffer[4096];
+    while (!is_raised(&fixture->stopping)) {
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(connection, &readable);
+        struct timeval wait = {0, 100000};
+        if (select((int)connection + 1, &readable, NULL, NULL, &wait) <= 0) {
+            continue;
         }
         int received = (int)recv(connection, buffer, sizeof buffer, 0);
         if (received <= 0) {
@@ -484,6 +507,9 @@ static void serve_proxy(http_fixture *fixture, fixture_socket connection, const 
                                 "Proxy-Authenticate: Negotiate\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     } else if (fixture->mode == HTTP_PROXY_RELAYS || fixture->mode == HTTP_PROXY_CARRIES) {
         relay(fixture, connection, head);
+    } else if (fixture->mode == HTTP_PROXY_OPENS_A_SILENT_TUNNEL) {
+        answer_text(connection, "HTTP/1.1 200 Connection established\r\n\r\n");
+        record_until_gone(fixture, connection);
     } else {
         answer_text(connection, "HTTP/1.1 200 Connection established\r\n\r\n");
         record_until_quiet(fixture, connection);
@@ -492,6 +518,10 @@ static void serve_proxy(http_fixture *fixture, fixture_socket connection, const 
 
 static void serve_connection(http_fixture *fixture, fixture_socket connection) {
     char head[REQUEST_LIMIT];
+    if (fixture->is_proxy && fixture->mode == HTTP_PROXY_KEEPS_SILENT) {
+        record_until_gone(fixture, connection);
+        return;
+    }
     size_t length = read_request(connection, head, sizeof head);
     if (length == 0) {
         return;

@@ -111,8 +111,9 @@ Every answer carries `bytes` and `sha256` of the body taken, and the final answe
 ## Limits
 
 `deadline_milliseconds` bounds the whole transfer, `idle_milliseconds` the wait for any next byte (a stream normally
-sets only this one), and `connect_milliseconds` the connection (15 seconds when 0, never past the deadline). A
-CUT_OFF answer says which ended it in `cut`: SHORT (fewer bytes than the declared length), DEADLINE, IDLE or CONNECT.
+sets only this one), and `connect_milliseconds` the connection (15 seconds when 0, never past the deadline): the
+name, every address, a proxy's tunnel and the TLS handshake together, anew for each redirect. A CUT_OFF answer says
+which ended it in `cut`: SHORT (fewer bytes than the declared length), DEADLINE, IDLE or CONNECT.
 `limited` with `byte_limit` bounds the body: a declared length past it is refused as TOO_LARGE before a byte of the
 body is read, and an undeclared body is stopped at the limit. A whole fetch reserves at most 1 MiB on the word of a
 declared length and doubles from there as bytes arrive, so a server that declares much and sends little costs little
@@ -136,8 +137,10 @@ machine's loopback is refused unsent, however the address is spelled (localhost,
 `[0:0:0:0:0:0:0:1]`, `[::]`, `[::ffff:7f00:1]` and every other IPv6 form of loopback, unspecified or IPv4-mapped
 127/8), and so is a redirect to one, since WinHTTP goes to loopback directly whatever proxy it is given (see
 [platforms.md](platforms.md)). Which proxy a request uses is the caller's decision. With no proxy named the system's
-own applies: WinHTTP's settings, a PAC script's or WPAD's included, or libcurl's `HTTPS_PROXY` and `NO_PROXY`, but
-for plain http, which takes none; a proxy the system or the environment names is held to the same tunnel rules.
+own applies: the variables `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` on every system, and where they name none, on
+Windows the system's settings, a PAC script's or WPAD's included. Plain http and this machine take none. How the variables
+are read is in [platforms.md](platforms.md); one that cannot be read refuses the request instead of sending it directly.
+A proxy the system or a variable names is held to the same tunnel rules.
 
 **The Windows user's sign-in** is handed to no server, whatever its scheme, host or place on a bypass list, and to no
 proxy a request names, which gets the credentials given with it and nothing else: a proxy may come from any list. The

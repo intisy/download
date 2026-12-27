@@ -42,6 +42,8 @@ download_test(proxy_test download http_fixture.c)
 
 download_test(plain_proxy_test download_test_hooks http_fixture.c)
 
+download_test(environment_proxy_test download_test_hooks http_fixture.c)
+
 if(WIN32)
     download_test(system_proxy_test download_test_hooks http_fixture.c)
 endif()

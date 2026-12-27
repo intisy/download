@@ -10,6 +10,7 @@
 
 #include "check.h"
 #include "download/fetch.h"
+#include "environment_support.h"
 #include "hooks.h"
 #include "http_fixture.h"
 #include "lateness.h"
@@ -735,38 +736,6 @@ static void a_handle_the_deadline_closed_is_never_read_and_a_settled_answer_stan
     http_fixture_free(server);
 }
 #else
-static void clear_proxy_environment(void) {
-    const char *names[] = {"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy",
-                           "ALL_PROXY",  "no_proxy",   "NO_PROXY"};
-    for (size_t index = 0; index < sizeof names / sizeof names[0]; index++) {
-        unsetenv(names[index]);
-    }
-}
-
-static void libcurl_honours_https_proxy_and_no_proxy_when_none_is_named(void) {
-    http_fixture *proxy = http_fixture_start_proxy(HTTP_PROXY_REFUSES, NULL);
-    CHECK(proxy != NULL);
-    if (proxy == NULL) {
-        return;
-    }
-    char proxy_url[64];
-    snprintf(proxy_url, sizeof proxy_url, "http://127.0.0.1:%u", (unsigned)http_fixture_port(proxy));
-    setenv("HTTPS_PROXY", proxy_url, 1);
-    download_answer through = fetch("https://catalog.invalid/index.json", NULL, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
-    CHECK(through.outcome == DOWNLOAD_REFUSED && strstr(through.detail, "502") != NULL);
-    setenv("NO_PROXY", "catalog.invalid", 1);
-    download_answer past = fetch("https://catalog.invalid/index.json", NULL, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
-    CHECK(past.outcome == DOWNLOAD_REFUSED && past.host_unresolved);
-    unsetenv("NO_PROXY");
-    unsetenv("HTTPS_PROXY");
-    char *log = http_fixture_stop(proxy);
-    http_fixture_free(proxy);
-    CHECK(log != NULL && occurrences(log, "CONNECT catalog.invalid:443 HTTP/1.1") == 1);
-    free(log);
-    download_answer_release(&through);
-    download_answer_release(&past);
-}
-
 static void a_stopped_transfer_is_settled_by_its_own_flag_whatever_libcurl_reports(void) {
     download_curl_use_library(DOWNLOAD_FAKE_CURL);
     download_answer answer = fetch("https://forge.invalid/refused", NULL, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
@@ -841,10 +810,93 @@ static void a_linux_without_libcurl_is_refused_naming_the_package(void) {
 }
 #endif
 
-int main(void) {
-#if !defined(_WIN32)
-    clear_proxy_environment();
+#define CONNECT_MILLISECONDS 500u
+#define LATEST_CONNECT_END_MILLISECONDS 1500u
+
+/** How long a fetch of `url`, which never connects, took to end as CONNECT. */
+static unsigned long long time_to_the_connect_deadline(const char *url, const char *proxy) {
+    download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, 16);
+    request.proxy = proxy;
+    request.connect_milliseconds = CONNECT_MILLISECONDS;
+    download_answer answer = empty_answer();
+    unsigned long long started = http_now_milliseconds();
+    download_fetch_into_memory(&request, &answer);
+    unsigned long long took = http_now_milliseconds() - started;
+    if (answer.cut != DOWNLOAD_CUT_CONNECT || took > LATEST_CONNECT_END_MILLISECONDS) {
+        fprintf(stderr, "%s ended after %llu ms with outcome %d, cut %d: %s\n", url, took, (int)answer.outcome,
+                (int)answer.cut, answer.detail);
+    }
+    CHECK(answer.outcome == DOWNLOAD_CUT_OFF && answer.cut == DOWNLOAD_CUT_CONNECT);
+    CHECK(strstr(answer.detail, "could not be connected to within 500 ms") != NULL);
+    CHECK(took + 50 >= CONNECT_MILLISECONDS);
+    download_answer_release(&answer);
+    return took;
+}
+
+/** The best of three is judged: a busy PC delays one now and then, a deadline that is not kept delays them all. */
+static void expect_the_connect_deadline(const char *url, const char *proxy) {
+    unsigned long long fastest = time_to_the_connect_deadline(url, proxy);
+    for (int attempt = 1; attempt < 3 && fastest > LATEST_CONNECT_END_MILLISECONDS; attempt++) {
+        unsigned long long took = time_to_the_connect_deadline(url, proxy);
+        fastest = took < fastest ? took : fastest;
+    }
+    CHECK(fastest <= LATEST_CONNECT_END_MILLISECONDS);
+}
+
+/** The fixture waits for a whole request, so TLS is never answered: that counts as not connected. */
+static void a_connection_ends_by_the_connect_deadline(void) {
+    char url[128];
+    http_fixture *silent = http_fixture_start(NULL, 0);
+    CHECK(silent != NULL);
+    if (silent == NULL) {
+        return;
+    }
+    unsigned port = (unsigned)http_fixture_port(silent);
+    snprintf(url, sizeof url, "https://127.0.0.1:%u/file", port);
+    expect_the_connect_deadline(url, NULL);
+    free(http_fixture_stop(silent));
+    http_fixture_free(silent);
+#if defined(_WIN32)
+    snprintf(url, sizeof url, "http://localhost:%u/file", port);
+    expect_the_connect_deadline(url, NULL);
 #endif
+}
+
+/** The whole way to the host is the connection, so a proxy that is reached and then says nothing is none yet. */
+static void a_silent_proxy_ends_by_the_connect_deadline(http_proxy_mode mode, const char *first_bytes) {
+    char name[64];
+    size_t length;
+    http_fixture *proxy = http_fixture_start_proxy(mode, NULL);
+    CHECK(proxy != NULL);
+    if (proxy == NULL) {
+        return;
+    }
+    snprintf(name, sizeof name, "http://127.0.0.1:%u", (unsigned)http_fixture_port(proxy));
+    expect_the_connect_deadline("https://target.invalid/file", name);
+    free(http_fixture_stop(proxy));
+    const unsigned char *bytes = http_fixture_tunnel_bytes(proxy, &length);
+    CHECK(length >= strlen(first_bytes) && memcmp(bytes, first_bytes, strlen(first_bytes)) == 0);
+    http_fixture_free(proxy);
+}
+
+static void the_connect_deadline_ends_no_transfer_that_connected(void) {
+    static const http_route late[] = {{"/late", 200, NULL, "late", 4, HTTP_ROUTE_BODY_LENGTH, NULL, NULL,
+                                       3 * CONNECT_MILLISECONDS, 0, NULL, NULL}};
+    http_fixture *server = http_fixture_start(late, 1);
+    char url[128];
+    url_of(url, sizeof url, "127.0.0.1", http_fixture_port(server), "/late");
+    download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, 16);
+    request.connect_milliseconds = CONNECT_MILLISECONDS;
+    download_answer answer = empty_answer();
+    download_fetch_into_memory(&request, &answer);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.bytes == 4);
+    download_answer_release(&answer);
+    free(http_fixture_stop(server));
+    http_fixture_free(server);
+}
+
+int main(void) {
+    clear_proxy_environment();
     prepare_body();
     download_allow_plain_http(1);
     run_against_the_server();
@@ -852,6 +904,10 @@ int main(void) {
     authorization_follows_a_redirect_to_the_same_host();
     authorization_is_not_sent_after_a_redirect_to_another_port();
     run_timed("a_fetch_never_outlives_its_deadline", a_fetch_never_outlives_its_deadline, NULL);
+    a_connection_ends_by_the_connect_deadline();
+    a_silent_proxy_ends_by_the_connect_deadline(HTTP_PROXY_KEEPS_SILENT, "CONNECT target.invalid:443 ");
+    a_silent_proxy_ends_by_the_connect_deadline(HTTP_PROXY_OPENS_A_SILENT_TUNNEL, "\x16\x03");
+    the_connect_deadline_ends_no_transfer_that_connected();
     post_sends_its_body_and_type();
     a_write_is_never_redirected_to_the_same_host_or_another();
     an_unusable_method_body_or_header_is_refused_before_anything_is_sent();
@@ -867,7 +923,6 @@ int main(void) {
     a_handle_the_deadline_closed_is_never_read_and_a_settled_answer_stands();
     localhost_is_reached_on_either_loopback_without_a_wait();
 #else
-    libcurl_honours_https_proxy_and_no_proxy_when_none_is_named();
     a_stopped_transfer_is_settled_by_its_own_flag_whatever_libcurl_reports();
     plain_http_is_sent_to_no_address_but_the_urls();
     a_libcurl_older_than_7_54_is_refused();

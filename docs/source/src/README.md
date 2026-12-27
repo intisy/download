@@ -14,6 +14,8 @@ The library's sources. A request is checked in `request.c` before anything is se
 - [hooks.h](../../../src/hooks.h) - the test hooks, compiled only into the test build of the library
 - [memory.c](../../../src/memory.c) - the one allocator, which overwrites each block before it frees it, and which the test build can make fail at any allocation
 - [memory_internal.h](../../../src/memory_internal.h) - the allocator, and the overwrite of what stands outside its blocks
+- [proxy.c](../../../src/proxy.c) - which proxy a hop takes: the request's, the one the variables name by libcurl's rules, the system's or none, and what a refused one is told
+- [proxy.h](../../../src/proxy.h) - that choice, and the refusals both stacks word through it
 - [request.c](../../../src/request.c) - the checks a request passes before anything is sent, the proxy form, origins and loopback
 - [request.h](../../../src/request.h) - those checks and the url helpers both stacks use
 - [sha256.c](../../../src/sha256.c) - SHA-256, lifted from naula

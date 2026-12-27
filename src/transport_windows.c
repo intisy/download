@@ -1,6 +1,7 @@
 #include "cancel_internal.h"
 #include "hooks.h"
 #include "memory_internal.h"
+#include "proxy.h"
 #include "request.h"
 #include "transport.h"
 #include "url.h"
@@ -23,12 +24,16 @@
 #define SIGN_IN_FIX                                                                                               \
     "update Windows: this one can neither keep its user's sign-in to the system's own proxy nor send none at all"
 
-/** One request's handles; `sign_in_unkept` is set when Windows takes no option that keeps its user's sign-in. */
+/**
+ * One request's handles; `sign_in_unkept` is set when Windows takes no option that keeps its user's sign-in, and
+ * `out_of_memory` when memory ran out.
+ */
 typedef struct winhttp_handles {
     HINTERNET session;
     HINTERNET connection;
     HINTERNET request;
     int sign_in_unkept;
+    int out_of_memory;
 } winhttp_handles;
 
 typedef struct url_parts {
@@ -72,6 +77,45 @@ static char *to_utf8(const wchar_t *wide) {
         return NULL;
     }
     return narrow;
+}
+
+/** The variable `name` in UTF-16; NULL when it is empty or not set, or with *out_of_memory set when memory ran out. */
+static wchar_t *wide_environment_text(const wchar_t *name, int *out_of_memory) {
+    DWORD size = GetEnvironmentVariableW(name, NULL, 0);
+    while (size > 1) {
+        wchar_t *text = download_allocate(size * sizeof(wchar_t));
+        if (text == NULL) {
+            *out_of_memory = 1;
+            return NULL;
+        }
+        DWORD length = GetEnvironmentVariableW(name, text, size);
+        if (length > 0 && length < size) {
+            return text;
+        }
+        download_release(text);
+        size = length;
+    }
+    return NULL;
+}
+
+char *download_environment_text(const char *name, int *out_of_memory) {
+    wchar_t *wide_name = to_wide_reporting(name, out_of_memory);
+    wchar_t *wide = wide_name == NULL ? NULL : wide_environment_text(wide_name, out_of_memory);
+    char *text = wide == NULL ? NULL : to_utf8(wide);
+    *out_of_memory = *out_of_memory || (wide != NULL && text == NULL);
+    download_release(wide_name);
+    download_release(wide);
+    return text;
+}
+
+/** @implNote WinHTTP takes a user and a password as UTF-16, which bytes that are no UTF-8 do not become. */
+int download_transport_takes_credential(const char *text) {
+    return text == NULL || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, NULL, 0) > 0;
+}
+
+/** @implNote WinHTTP speaks to an http proxy alone: neither SOCKS nor TLS to the proxy itself. */
+int download_transport_takes_proxy(const char *scheme) {
+    return strcmp(scheme, "http") == 0;
 }
 
 static wchar_t *copy_wide(const wchar_t *text, size_t length) {
@@ -152,10 +196,11 @@ static void wide_method(const download_request *request, wchar_t *method, size_t
     method[index] = 0;
 }
 
-static int set_proxy_credentials(const download_request *request, HINTERNET handle) {
-    int out_of_memory;
-    wchar_t *user = to_wide_reporting(request->proxy_user, &out_of_memory);
-    wchar_t *password = to_wide_reporting(request->proxy_password, &out_of_memory);
+static int set_proxy_credentials(const hop_proxy *proxy, HINTERNET handle, int *out_of_memory) {
+    int no_password_memory;
+    wchar_t *user = to_wide_reporting(proxy->user, out_of_memory);
+    wchar_t *password = to_wide_reporting(proxy->password, &no_password_memory);
+    *out_of_memory = *out_of_memory || no_password_memory;
     int set = user != NULL && password != NULL &&
               WinHttpSetCredentials(handle, WINHTTP_AUTH_TARGET_PROXY, WINHTTP_AUTH_SCHEME_BASIC, user, password,
                                     NULL);
@@ -170,14 +215,9 @@ static int set_proxy_credentials(const download_request *request, HINTERNET hand
  * tunnel and runs TLS to the target inside it; the one host it still goes to directly, loopback, is refused before
  * this (url.c). Credentials are set before the request is sent, so the tunnel's first CONNECT already carries them.
  */
-static int use_proxy(const download_request *request, HINTERNET handle) {
-    char host[DOWNLOAD_HOST_LIMIT];
-    unsigned port;
-    if (!download_split_proxy(request->proxy, host, sizeof host, &port)) {
-        return 0;
-    }
+static int use_proxy(const hop_proxy *proxy, HINTERNET handle, int *out_of_memory) {
     wchar_t name[PROXY_NAME_LIMIT];
-    _snwprintf(name, PROXY_NAME_LIMIT, L"%hs:%u", host, port);
+    _snwprintf(name, PROXY_NAME_LIMIT, L"%hs:%u", proxy->host, proxy->port);
     name[PROXY_NAME_LIMIT - 1] = 0;
     WINHTTP_PROXY_INFO info;
     info.dwAccessType = WINHTTP_ACCESS_TYPE_NAMED_PROXY;
@@ -186,7 +226,7 @@ static int use_proxy(const download_request *request, HINTERNET handle) {
     if (!WinHttpSetOption(handle, WINHTTP_OPTION_PROXY, &info, sizeof info)) {
         return 0;
     }
-    return request->proxy_user == NULL || set_proxy_credentials(request, handle);
+    return proxy->user == NULL || set_proxy_credentials(proxy, handle, out_of_memory);
 }
 
 #ifdef DOWNLOAD_TEST_HOOKS
@@ -196,6 +236,17 @@ static const wchar_t *system_bypass_stand_in;
 void download_windows_use_system_proxy(const wchar_t *host_and_port, const wchar_t *bypass) {
     system_proxy_stand_in = host_and_port;
     system_bypass_stand_in = bypass;
+}
+
+static const wchar_t *resolved_name;
+
+void download_windows_resolve_as(const wchar_t *name) {
+    resolved_name = name;
+}
+
+static int resolve_as_told(HINTERNET request) {
+    return resolved_name == NULL || WinHttpSetOption(request, WINHTTP_OPTION_RESOLUTION_HOSTNAME, (LPVOID)resolved_name,
+                                                     (DWORD)wcslen(resolved_name));
 }
 
 static int fast_fallback_refused;
@@ -227,6 +278,11 @@ static HINTERNET open_session(int direct) {
     return WinHttpOpen(L"download", access, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
 }
 #else
+static int resolve_as_told(HINTERNET request) {
+    (void)request;
+    return 1;
+}
+
 static int is_fast_fallback_refused(void) {
     return 0;
 }
@@ -344,10 +400,12 @@ static int keep_headers(transfer *state, const char *text) {
     return 1;
 }
 
-static void refuse_error(transfer *state, DWORD error) {
-    download_refuse(state->answer, DOWNLOAD_NETWORK_FIX, "%s could not be fetched: WinHTTP error %lu",
-                    state->shown_url, (unsigned long)error);
-    if (error == ERROR_WINHTTP_NAME_NOT_RESOLVED) {
+/** @implNote Behind a named proxy the one name WinHTTP looks up is the proxy's, so the url's host is not to blame. */
+static void refuse_error(transfer *state, const hop_proxy *proxy, DWORD error) {
+    char reason[48];
+    snprintf(reason, sizeof reason, "WinHTTP error %lu", (unsigned long)error);
+    download_refuse_unfetched(state, proxy, reason);
+    if (error == ERROR_WINHTTP_NAME_NOT_RESOLVED && proxy->way != PROXY_NAMED) {
         download_mark_host_unresolved(state->answer);
     }
 }
@@ -382,8 +440,8 @@ static char *redirect_target(HINTERNET handle, const wchar_t *current, int *out_
 
 /**
  * One hop's asynchronous calls: WinHTTP's completion callback records each call's result and signals `completed`,
- * and `closed` once the request handle is gone; a token's stop signals `stop`. The headers and the read buffer the
- * calls were given live here until `closed`.
+ * `connected` once the request itself is on its way, and `closed` once the request handle is gone; a token's stop
+ * signals `stop`. The headers and the read buffer the calls were given live here until `closed`.
  *
  * @implNote The transfer's own thread opens, uses and closes every handle, and nothing else ever closes one: a stop,
  * the idle deadline and the overall deadline end a wait, and the thread then closes the handle itself. So no handle
@@ -392,6 +450,7 @@ static char *redirect_target(HINTERNET handle, const wchar_t *current, int *out_
  */
 typedef struct hop_io {
     HANDLE completed;
+    HANDLE connected;
     HANDLE closed;
     HANDLE stop;
     DWORD error;
@@ -415,6 +474,8 @@ static void CALLBACK on_status(HINTERNET handle, DWORD_PTR context, DWORD status
     }
     if (status == WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE || status == WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE) {
         record_completion(io, ERROR_SUCCESS, 0);
+    } else if (status == WINHTTP_CALLBACK_STATUS_SENDING_REQUEST) {
+        SetEvent(io->connected);
     } else if (status == WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE) {
         record_completion(io, ERROR_SUCCESS, *(const DWORD *)information);
     } else if (status == WINHTTP_CALLBACK_STATUS_READ_COMPLETE) {
@@ -434,14 +495,16 @@ static void signal_stop(void *context) {
 static int start_io(hop_io *io) {
     memset(io, 0, sizeof *io);
     io->completed = CreateEventW(NULL, FALSE, FALSE, NULL);
+    io->connected = CreateEventW(NULL, TRUE, FALSE, NULL);
     io->closed = CreateEventW(NULL, TRUE, FALSE, NULL);
     io->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
     io->chunk = download_allocate(READ_CHUNK);
-    return io->completed != NULL && io->closed != NULL && io->stop != NULL && io->chunk != NULL;
+    return io->completed != NULL && io->connected != NULL && io->closed != NULL && io->stop != NULL &&
+           io->chunk != NULL;
 }
 
 static void end_io(hop_io *io) {
-    HANDLE events[] = {io->completed, io->closed, io->stop};
+    HANDLE events[] = {io->completed, io->connected, io->closed, io->stop};
     for (size_t index = 0; index < sizeof events / sizeof events[0]; index++) {
         if (events[index] != NULL) {
             CloseHandle(events[index]);
@@ -454,6 +517,8 @@ static void end_io(hop_io *io) {
 typedef enum wait_end {
     WAIT_COMPLETED,
     WAIT_STOPPED,
+    WAIT_CONNECTED,
+    WAIT_CONNECT,
     WAIT_IDLE,
     WAIT_DEADLINE
 } wait_end;
@@ -478,31 +543,59 @@ static void wake_late(HANDLE completed) {
 }
 #endif
 
+/** When a wait runs out, 0 never, and what it then ends as. */
+typedef struct wait_limit {
+    ULONGLONG at;
+    wait_end end;
+} wait_limit;
+
+static wait_limit earlier(wait_limit first, ULONGLONG at, wait_end end) {
+    wait_limit other = {at, end};
+    return at != 0 && (first.at == 0 || at < first.at) ? other : first;
+}
+
+static DWORD until(ULONGLONG at) {
+    ULONGLONG now = GetTickCount64();
+    ULONGLONG left = at == 0 ? INFINITE : (at > now ? at - now : 0);
+    return left >= INFINITE ? INFINITE : (DWORD)left;
+}
+
 /**
- * Waits for the call in flight, bounded by the idle deadline and what is left of the overall one.
+ * Waits until the limit for the call in flight, or for the connection when `connecting`.
  *
  * @implNote On a loaded PC the thread wakes some time after its wait ran out, so what came until then is looked for
  * once more: an answer that is there is not reported as missing.
  */
-static wait_end wait_for(hop_io *io, const transfer *state, ULONGLONG deadline) {
-    DWORD idle = state->request.idle_milliseconds;
-    ULONGLONG now = GetTickCount64();
-    ULONGLONG left = deadline == 0 ? INFINITE : (deadline > now ? deadline - now : 0);
-    DWORD until_deadline = left >= INFINITE ? INFINITE : (DWORD)left;
-    int idle_first = idle != 0 && idle < until_deadline;
-    HANDLE events[] = {io->completed, io->stop};
-    DWORD got = WaitForMultipleObjects(2, events, FALSE, idle_first ? idle : until_deadline);
+static wait_end wait_until(hop_io *io, wait_limit limit, int connecting) {
+    HANDLE events[] = {io->completed, io->stop, io->connected};
+    static const wait_end ends[] = {WAIT_COMPLETED, WAIT_STOPPED, WAIT_CONNECTED};
+    DWORD count = connecting ? 3 : 2;
+    DWORD got = WaitForMultipleObjects(count, events, FALSE, until(limit.at));
     if (got == WAIT_TIMEOUT) {
         wake_late(io->completed);
-        got = WaitForMultipleObjects(2, events, FALSE, 0);
+        got = WaitForMultipleObjects(count, events, FALSE, 0);
     }
-    if (got == WAIT_OBJECT_0) {
-        return WAIT_COMPLETED;
+    return got < WAIT_OBJECT_0 + count ? ends[got - WAIT_OBJECT_0] : limit.end;
+}
+
+/**
+ * Waits for the call in flight, bounded by the idle deadline, what is left of the overall one and, until the connection
+ * stands, by `connect_deadline`, 0 for none.
+ *
+ * @implNote WinHTTP's own connect timeout fires on a grid of four seconds and is not over a TLS handshake or a proxy's
+ * answer, so it bounds no connection as a whole.
+ */
+static wait_end wait_for(hop_io *io, const transfer *state, ULONGLONG deadline, ULONGLONG connect_deadline) {
+    DWORD idle = state->request.idle_milliseconds;
+    wait_limit limit = {deadline, WAIT_DEADLINE};
+    limit = earlier(limit, idle == 0 ? 0 : GetTickCount64() + idle, WAIT_IDLE);
+    if (connect_deadline != 0) {
+        wait_end end = wait_until(io, earlier(limit, connect_deadline, WAIT_CONNECT), 1);
+        if (end != WAIT_CONNECTED) {
+            return end;
+        }
     }
-    if (got == WAIT_OBJECT_0 + 1) {
-        return WAIT_STOPPED;
-    }
-    return idle_first ? WAIT_IDLE : WAIT_DEADLINE;
+    return wait_until(io, limit, 0);
 }
 
 typedef enum call_end {
@@ -518,18 +611,22 @@ typedef struct hop {
     char *next;
     int redirected;
     ULONGLONG deadline;
+    ULONGLONG connect_deadline;
     HINTERNET handle;
     hop_io io;
     const url_parts *parts;
+    const hop_proxy *proxy;
 } hop;
 
-/** Settles a wait that ended without its call completing: the token's stop, the idle deadline, or the deadline. */
+/** Settles a wait that ended without its call completing: the token's stop or one of the three deadlines. */
 static void settle_wait(transfer *state, wait_end end) {
     if (end == WAIT_STOPPED) {
         state->stop = STOP_CANCELLED;
         transfer_settle_stopped(state);
     } else {
-        transfer_settle_timed_out(state, end == WAIT_IDLE ? DOWNLOAD_CUT_IDLE : DOWNLOAD_CUT_DEADLINE);
+        transfer_settle_timed_out(state, end == WAIT_IDLE      ? DOWNLOAD_CUT_IDLE
+                                         : end == WAIT_CONNECT ? DOWNLOAD_CUT_CONNECT
+                                                               : DOWNLOAD_CUT_DEADLINE);
     }
 }
 
@@ -542,7 +639,7 @@ static call_end finish_call(transfer *state, hop *current, BOOL called, DWORD *e
         *error = GetLastError();
         return CALL_FAILED;
     }
-    wait_end end = wait_for(&current->io, state, current->deadline);
+    wait_end end = wait_for(&current->io, state, current->deadline, current->connect_deadline);
     if (end != WAIT_COMPLETED) {
         settle_wait(state, end);
         return CALL_ENDED;
@@ -578,7 +675,7 @@ static int deadline_struck_at(transfer *state, int point) {
 static int send_and_receive(transfer *state, hop *current) {
     const download_request *request = &state->request;
     if (request->body_length > BODY_LIMIT) {
-        refuse_error(state, ERROR_INVALID_PARAMETER);
+        refuse_error(state, current->proxy, ERROR_INVALID_PARAMETER);
         return 0;
     }
     current->io.headers = request_headers(request, current->is_authorized);
@@ -590,16 +687,18 @@ static int send_and_receive(transfer *state, hop *current) {
     DWORD length = (DWORD)request->body_length;
     int has_headers = current->io.headers[0] != 0;
     DWORD error = ERROR_SUCCESS;
+    current->connect_deadline = GetTickCount64() + download_connect_milliseconds(request);
     BOOL called = WinHttpSendRequest(current->handle, has_headers ? current->io.headers : WINHTTP_NO_ADDITIONAL_HEADERS,
                                      has_headers ? (DWORD)-1L : 0, data, length, length, (DWORD_PTR)&current->io);
     call_end sent = finish_call(state, current, called, &error);
+    current->connect_deadline = 0;
     if (sent == CALL_DONE) {
         sent = finish_call(state, current, WinHttpReceiveResponse(current->handle, NULL), &error);
     }
     if (sent == CALL_FAILED && error == ERROR_WINHTTP_TIMEOUT) {
         transfer_settle_timed_out(state, DOWNLOAD_CUT_CONNECT);
     } else if (sent == CALL_FAILED) {
-        refuse_error(state, error);
+        refuse_error(state, current->proxy, error);
     }
     return sent == CALL_DONE && !deadline_struck_at(state, DOWNLOAD_CLOSE_AFTER_RECEIVE);
 }
@@ -645,11 +744,11 @@ static read_end read_body(transfer *state, hop *current, DWORD *error) {
     }
 }
 
-static void settle_failed_read(transfer *state, DWORD error) {
+static void settle_failed_read(transfer *state, const hop_proxy *proxy, DWORD error) {
     if (state->declared_known && state->bytes < state->declared) {
         transfer_settle_cut(state, DOWNLOAD_CUT_SHORT);
     } else {
-        refuse_error(state, error);
+        refuse_error(state, proxy, error);
     }
 }
 
@@ -664,7 +763,7 @@ static void take_response(transfer *state, hop *current) {
     if (end == READ_STOPPED) {
         transfer_settle_stopped(state);
     } else if (end == READ_FAILED) {
-        settle_failed_read(state, error);
+        settle_failed_read(state, current->proxy, error);
     } else if (end == READ_DONE) {
         transfer_settle_completed(state);
     }
@@ -689,18 +788,11 @@ static int came_over_tls(const hop *current) {
     return 1;
 }
 
-static void refuse_tunnel(transfer *state, long status) {
-    download_refuse(state->answer, "check that the proxy accepts a CONNECT tunnel to this host, and its credentials",
-                    "the proxy %s refused the tunnel to %s with status %ld",
-                    state->request.proxy != NULL ? state->request.proxy : "the system names", state->shown_url,
-                    status);
-}
-
 /** Reads the head of the answer just received; 0 with the answer settled when it is not the target's or memory ran out. */
 static int read_head(transfer *state, hop *current) {
     long status = status_of(current->handle);
     if (!came_over_tls(current)) {
-        refuse_tunnel(state, status);
+        download_refuse_tunnel(state, current->proxy, status);
         return 0;
     }
     int out_of_memory = 0;
@@ -733,26 +825,18 @@ static void exchange(transfer *state, hop *current) {
     download_cancel_set_action(state->request.cancel, NULL, NULL);
 }
 
-/**
- * Whether the hop's session takes no proxy of the system's: a request naming its own uses that one alone, and plain
- * http would go further than its url says, in clear text, through any.
- */
-static int is_direct(const download_request *request, const hop *current) {
-    return request->proxy != NULL || download_goes_direct(current->url);
-}
-
 static int set_sign_in_option(HINTERNET request, DWORD option, DWORD value, int first_refusal) {
     return !is_option_refused(first_refusal) && WinHttpSetOption(request, option, &value, sizeof value);
 }
 
 /** Whether anything on the hop may ask WinHTTP to authenticate: the system's own proxy, or a named one given credentials. */
-static int may_authenticate(const download_request *request, const hop *current) {
-    return request->proxy != NULL ? request->proxy_user != NULL : !is_direct(request, current);
+static int may_authenticate(const hop_proxy *proxy) {
+    return proxy->way == PROXY_NAMED ? proxy->user != NULL : proxy->way == PROXY_OF_THE_SYSTEM;
 }
 
 /**
- * Keeps the Windows user's sign-in from every origin and every proxy a request names; the system's own proxy alone may
- * be handed it. 0 when Windows takes neither option, so the request is not sent.
+ * Keeps the Windows user's sign-in from every origin and every proxy a request or a variable names; the
+ * system's own proxy alone may be handed it. 0 when Windows takes neither option, so the request is not sent.
  *
  * @implNote Left to its default WinHTTP answers NTLM and Negotiate with that sign-in, unasked, for a server on this
  * machine or on the system proxy's bypass list, and for any proxy. Its HIGH policy is no fallback: it does not hold for a
@@ -784,7 +868,7 @@ static int open_handles(const download_request *request, hop *current, winhttp_h
     wchar_t method[METHOD_CAPACITY];
     wide_method(request, method, METHOD_CAPACITY);
     memset(handles, 0, sizeof *handles);
-    handles->session = open_session(is_direct(request, current));
+    handles->session = open_session(current->proxy->way != PROXY_OF_THE_SYSTEM);
     if (handles->session == NULL || !set_timeouts(handles->session, request)) {
         return 0;
     }
@@ -805,13 +889,16 @@ static int open_handles(const download_request *request, hop *current, winhttp_h
     }
     current->io.callback_set =
         WinHttpSetStatusCallback(handles->request, on_status,
-                                 WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_HANDLES,
+                                 WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_HANDLES |
+                                     WINHTTP_CALLBACK_FLAG_SEND_REQUEST,
                                  0) != WINHTTP_INVALID_STATUS_CALLBACK;
-    if (!current->io.callback_set || !disable_redirects(handles->request)) {
+    if (!current->io.callback_set || !disable_redirects(handles->request) ||
+        !resolve_as_told(handles->request)) {
         return 0;
     }
-    handles->sign_in_unkept = !withhold_windows_sign_in(handles->request, may_authenticate(request, current));
-    return !handles->sign_in_unkept && (request->proxy == NULL || use_proxy(request, handles->request));
+    handles->sign_in_unkept = !withhold_windows_sign_in(handles->request, may_authenticate(current->proxy));
+    return !handles->sign_in_unkept && (current->proxy->way != PROXY_NAMED ||
+                                        use_proxy(current->proxy, handles->request, &handles->out_of_memory));
 }
 
 /** Closes the hop's handles, waiting for the request handle's last callback before anything it touches goes. */
@@ -830,17 +917,19 @@ static void close_handles(winhttp_handles *handles, hop_io *io) {
     }
 }
 
-static void refuse_unopened(transfer *state, const winhttp_handles *handles, DWORD error) {
-    if (handles->sign_in_unkept) {
+static void refuse_unopened(transfer *state, const hop *current, const winhttp_handles *handles, DWORD error) {
+    if (handles->out_of_memory) {
+        download_out_of_memory(state->answer);
+    } else if (handles->sign_in_unkept) {
         download_refuse(state->answer, SIGN_IN_FIX,
                         "%s was not sent: Windows refused every option that keeps its user's sign-in from the server",
                         state->shown_url);
     } else {
-        refuse_error(state, error);
+        refuse_error(state, current->proxy, error);
     }
 }
 
-static void take_hop(transfer *state, hop *current) {
+static void take_hop_through(transfer *state, hop *current) {
     int out_of_memory;
     url_parts parts;
     wchar_t *wide = to_wide_reporting(current->url, &out_of_memory);
@@ -865,13 +954,23 @@ static void take_hop(transfer *state, hop *current) {
     if (!start_io(&current->io)) {
         download_out_of_memory(state->answer);
     } else if (!open_handles(&state->request, current, &handles)) {
-        refuse_unopened(state, &handles, GetLastError());
+        refuse_unopened(state, current, &handles, GetLastError());
     } else {
         exchange(state, current);
     }
     close_handles(&handles, &current->io);
     end_io(&current->io);
     free_parts(&parts);
+}
+
+static void take_hop(transfer *state, hop *current) {
+    hop_proxy proxy;
+    current->proxy = &proxy;
+    if (download_choose_proxy(state, current->url, &proxy)) {
+        take_hop_through(state, current);
+    }
+    download_release_proxy(&proxy);
+    current->proxy = NULL;
 }
 
 static void refuse_redirect(transfer *state) {

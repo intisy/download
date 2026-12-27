@@ -3,6 +3,7 @@
 #include "file_system.h"
 #include "hooks.h"
 #include "memory_internal.h"
+#include "proxy.h"
 #include "request.h"
 #include "text.h"
 #include "transport.h"
@@ -19,6 +20,7 @@
 #include <sys/socket.h>
 
 #define ERROR_BUFFER_SIZE 256
+#define PROXY_URL_LIMIT (DOWNLOAD_HOST_LIMIT + 32)
 #define FIRST_SUPPORTED_VERSION 0x073600u
 #define OLD_LIBCURL_FIX "upgrade libcurl to 7.54 or later"
 
@@ -52,26 +54,27 @@ enum {
     CURLOPT_FOLLOWLOCATION = 52,
     CURLOPT_HTTPPROXYTUNNEL = 61,
     CURLOPT_NOSIGNAL = 99,
-    CURLOPT_PROXYTYPE = 101,
     CURLOPT_PROXYAUTH = 111,
     CURLOPT_TIMEOUT_MS = 155,
     CURLOPT_CONNECTTIMEOUT_MS = 156,
     CURLOPT_PROTOCOLS = 181,
     CURLOPT_REDIR_PROTOCOLS = 182,
     CURLOPT_HEADEROPT = 229,
+    CURLOPT_SOCKS5_AUTH = 267,
     CURLOPT_SUPPRESS_CONNECT_HEADERS = 265
 };
 
 enum { CURLINFO_STRING = 0x100000, CURLINFO_LONG = 0x200000 };
 enum { CURLINFO_REDIRECT_URL = CURLINFO_STRING + 31, CURLINFO_HTTP_CONNECTCODE = CURLINFO_LONG + 22 };
 enum { CURLPROTO_HTTP = 1, CURLPROTO_HTTPS = 2 };
-enum { CURLPROXY_HTTP = 0, CURLAUTH_BASIC = 1, CURLHEADER_SEPARATE = 1, CURL_GLOBAL_DEFAULT = 3 };
+enum { CURLAUTH_BASIC = 1, CURLHEADER_SEPARATE = 1, CURL_GLOBAL_DEFAULT = 3 };
 enum {
     CURLE_OK = 0,
     CURLE_COULDNT_RESOLVE_PROXY = 5,
     CURLE_COULDNT_RESOLVE_HOST = 6,
     CURLE_PARTIAL_FILE = 18,
-    CURLE_OPERATION_TIMEDOUT = 28
+    CURLE_OPERATION_TIMEDOUT = 28,
+    CURLE_UNKNOWN_OPTION = 48
 };
 
 typedef struct curl_slist {
@@ -226,6 +229,7 @@ typedef struct hop {
     transfer *state;
     const char *url;
     int is_authorized;
+    const hop_proxy *proxy;
     int location_seen;
     int redirecting;
     unsigned long long last_activity;
@@ -391,22 +395,54 @@ static int configure_write(const curl_api *api, curl_handle *curl, const downloa
            api->easy_setopt(curl, CURLOPT_POSTFIELDS, bytes) == CURLE_OK;
 }
 
-/**
- * @implNote A named proxy is a CONNECT tunnel and nothing else: the tunnel is forced and an empty no-proxy list
- * overrides any NO_PROXY in the environment. What holds for every proxy, the environment's included, is set in
- * configure: the request's own headers stay inside the tunnel, and the proxy's answer never reaches the header callback.
- */
-static int configure_proxy(const curl_api *api, curl_handle *curl, const download_request *request) {
-    if (request->proxy == NULL) {
-        return 1;
+char *download_environment_text(const char *name, int *out_of_memory) {
+    const char *text = getenv(name);
+    if (text == NULL || text[0] == 0) {
+        return NULL;
     }
-    int set = api->easy_setopt(curl, CURLOPT_PROXY, request->proxy) == CURLE_OK &&
-              api->easy_setopt(curl, CURLOPT_PROXYTYPE, (long)CURLPROXY_HTTP) == CURLE_OK &&
+    char *copy = download_copy_text(text, strlen(text));
+    *out_of_memory = copy == NULL;
+    return copy;
+}
+
+int download_transport_takes_credential(const char *text) {
+    (void)text;
+    return 1;
+}
+
+/** @implNote libcurl speaks to every kind; one built without TLS to a proxy says so when it is asked. */
+int download_transport_takes_proxy(const char *scheme) {
+    (void)scheme;
+    return 1;
+}
+
+/**
+ * Keeps a SOCKS5 proxy from being offered the user's own Kerberos sign-in, which libcurl offers unasked.
+ *
+ * @implNote The option came with 7.55.0, so the one older version taken, 7.54, does not know it.
+ */
+static int offer_given_credentials_alone(const curl_api *api, curl_handle *curl) {
+    int code = api->easy_setopt(curl, CURLOPT_SOCKS5_AUTH, (long)CURLAUTH_BASIC);
+    return code == CURLE_OK || code == CURLE_UNKNOWN_OPTION;
+}
+
+/**
+ * @implNote A proxy is a tunnel and nothing else: an http one is always asked for a CONNECT. The empty proxy and the
+ * empty no-proxy list keep libcurl from reading the environment, which proxy.c has read. The request's own headers stay
+ * inside the tunnel and the proxy's answer never reaches the header callback by what is set in configure.
+ */
+static int configure_proxy(const curl_api *api, curl_handle *curl, const hop_proxy *proxy) {
+    if (proxy->way != PROXY_NAMED) {
+        return api->easy_setopt(curl, CURLOPT_PROXY, "") == CURLE_OK;
+    }
+    char url[PROXY_URL_LIMIT];
+    snprintf(url, sizeof url, "%s://%s:%u", proxy->scheme, proxy->host, proxy->port);
+    int set = api->easy_setopt(curl, CURLOPT_PROXY, url) == CURLE_OK &&
               api->easy_setopt(curl, CURLOPT_HTTPPROXYTUNNEL, 1L) == CURLE_OK &&
-              api->easy_setopt(curl, CURLOPT_NOPROXY, "") == CURLE_OK;
-    if (set && request->proxy_user != NULL) {
-        set = api->easy_setopt(curl, CURLOPT_PROXYUSERNAME, request->proxy_user) == CURLE_OK &&
-              api->easy_setopt(curl, CURLOPT_PROXYPASSWORD, request->proxy_password) == CURLE_OK &&
+              api->easy_setopt(curl, CURLOPT_NOPROXY, "") == CURLE_OK && offer_given_credentials_alone(api, curl);
+    if (set && proxy->user != NULL) {
+        set = api->easy_setopt(curl, CURLOPT_PROXYUSERNAME, proxy->user) == CURLE_OK &&
+              api->easy_setopt(curl, CURLOPT_PROXYPASSWORD, proxy->password) == CURLE_OK &&
               api->easy_setopt(curl, CURLOPT_PROXYAUTH, (long)CURLAUTH_BASIC) == CURLE_OK;
     }
     return set;
@@ -440,7 +476,7 @@ static int open_direct_socket(void *context, curlsocktype purpose, struct curl_s
 }
 
 /**
- * Keeps a plain http hop to the address its url writes, past every proxy the environment names.
+ * Keeps a plain http hop to the address its url writes.
  *
  * @implNote An older libcurl asks the resolver for localhost, which a DNS search domain can answer with another
  * machine, so the address is judged as the socket is opened.
@@ -448,8 +484,7 @@ static int open_direct_socket(void *context, curlsocktype purpose, struct curl_s
 static int configure_direct(const curl_api *api, curl_handle *curl, hop *current) {
     curl_socket_function open_socket = open_direct_socket;
     return !download_goes_direct(current->url) ||
-           (api->easy_setopt(curl, CURLOPT_PROXY, "") == CURLE_OK &&
-            api->easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, open_socket) == CURLE_OK &&
+           (api->easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, open_socket) == CURLE_OK &&
             api->easy_setopt(curl, CURLOPT_OPENSOCKETDATA, (void *)current) == CURLE_OK);
 }
 
@@ -486,7 +521,7 @@ static int configure(const curl_api *api, curl_handle *curl, hop *current, curl_
            (transfer_follows_redirects(current->state) || configure_write(api, curl, request)) &&
            api->easy_setopt(curl, CURLOPT_HEADEROPT, (long)CURLHEADER_SEPARATE) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L) == CURLE_OK &&
-           configure_proxy(api, curl, request) && configure_direct(api, curl, current) &&
+           configure_proxy(api, curl, current->proxy) && configure_direct(api, curl, current) &&
            configure_limits(api, curl, current->state, current, started) &&
            api->easy_setopt(curl, CURLOPT_NOSIGNAL, 1L) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_USERAGENT, "download") == CURLE_OK &&
@@ -498,10 +533,7 @@ static int configure(const curl_api *api, curl_handle *curl, hop *current, curl_
            (headers == NULL || api->easy_setopt(curl, CURLOPT_HTTPHEADER, headers) == CURLE_OK);
 }
 
-/**
- * The proxy's answer to the CONNECT when it was not a 2xx, 0 when there was none or it opened the tunnel; a proxy the
- * environment names counts as much as one the request names.
- */
+/** The proxy's answer to the CONNECT when it was not a 2xx, 0 when there was none or it opened the tunnel. */
 static long refused_tunnel_status(const curl_api *api, curl_handle *curl) {
     long status = 0;
     if (api->easy_getinfo(curl, CURLINFO_HTTP_CONNECTCODE, &status) != CURLE_OK) {
@@ -516,21 +548,19 @@ static void settle_timeout(transfer *state, unsigned long long started) {
     transfer_settle_timed_out(state, past_deadline || state->head_taken ? DOWNLOAD_CUT_DEADLINE : DOWNLOAD_CUT_CONNECT);
 }
 
-static void settle_failure(const curl_api *api, curl_handle *curl, transfer *state, int code, const char *error_buffer,
-                           unsigned long long started) {
+static void settle_failure(const curl_api *api, curl_handle *curl, const hop *current, int code,
+                           const char *error_buffer, unsigned long long started) {
+    transfer *state = current->state;
     long tunnel = refused_tunnel_status(api, curl);
     if (tunnel != 0) {
-        download_refuse(state->answer, "check that the proxy accepts a CONNECT tunnel to this host, and its credentials",
-                        "the proxy %s refused the tunnel to %s with status %ld",
-                        state->request.proxy != NULL ? state->request.proxy : "the environment names",
-                        state->shown_url, tunnel);
+        download_refuse_tunnel(state, current->proxy, tunnel);
     } else if (code == CURLE_PARTIAL_FILE && state->declared_known) {
         transfer_settle_cut(state, DOWNLOAD_CUT_SHORT);
     } else if (code == CURLE_OPERATION_TIMEDOUT) {
         settle_timeout(state, started);
     } else {
-        download_refuse(state->answer, DOWNLOAD_NETWORK_FIX, "%s could not be fetched: %s", state->shown_url,
-                        error_buffer[0] != 0 ? error_buffer : api->easy_strerror(code));
+        download_refuse_unfetched(state, current->proxy,
+                                  error_buffer[0] != 0 ? error_buffer : api->easy_strerror(code));
         if (code == CURLE_COULDNT_RESOLVE_HOST) {
             download_mark_host_unresolved(state->answer);
         }
@@ -572,12 +602,12 @@ static hop_outcome settle_hop(const curl_api *api, curl_handle *curl, hop *curre
             transfer_settle_completed(state);
         }
     } else {
-        settle_failure(api, curl, state, code, error_buffer, started);
+        settle_failure(api, curl, current, code, error_buffer, started);
     }
     return HOP_SETTLED;
 }
 
-static hop_outcome perform_hop(const curl_api *api, hop *current, unsigned long long started, char **next) {
+static hop_outcome perform_hop_through(const curl_api *api, hop *current, unsigned long long started, char **next) {
     curl_handle *curl = api->easy_init();
     if (curl == NULL) {
         download_refuse(current->state->answer, DOWNLOAD_NETWORK_FIX, "libcurl could not start a transfer for %s",
@@ -603,6 +633,17 @@ static hop_outcome perform_hop(const curl_api *api, hop *current, unsigned long 
     return outcome;
 }
 
+static hop_outcome perform_hop(const curl_api *api, hop *current, unsigned long long started, char **next) {
+    hop_proxy proxy;
+    current->proxy = &proxy;
+    hop_outcome outcome = download_choose_proxy(current->state, current->url, &proxy)
+                              ? perform_hop_through(api, current, started, next)
+                              : HOP_SETTLED;
+    download_release_proxy(&proxy);
+    current->proxy = NULL;
+    return outcome;
+}
+
 static int is_supported(const curl_api *api, transfer *state) {
     const curl_version_info_data *version = api->version_info(CURLVERSION_FIRST);
     if (version != NULL && version->version_num >= FIRST_SUPPORTED_VERSION) {
@@ -619,7 +660,7 @@ static void take_hops(const curl_api *api, transfer *state) {
     char *current_url = NULL;
     for (int hop_index = 0; hop_index <= DOWNLOAD_MAXIMUM_REDIRECTS; hop_index++) {
         const char *url = current_url != NULL ? current_url : state->request.url;
-        hop current = {api, state, url, download_same_origin(state->request.url, url), 0, 0, 0};
+        hop current = {api, state, url, download_same_origin(state->request.url, url), NULL, 0, 0, 0};
         char *next = NULL;
         hop_outcome outcome = perform_hop(api, &current, started, &next);
         int follows = outcome == HOP_REDIRECTED && download_may_follow(&state->request, url, next);

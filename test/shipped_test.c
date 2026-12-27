@@ -9,6 +9,7 @@
 
 #include "check.h"
 #include "download/fetch.h"
+#include "environment_support.h"
 #include "http_fixture.h"
 #include "request_support.h"
 
@@ -169,15 +170,10 @@ static void no_detail_tells_a_urls_user_part_query_or_fragment(void) {
     expect_no_secret("https://127.0.0.1:0/?key=SECRET", NULL, DOWNLOAD_REFUSED);
 }
 
-#if !defined(_WIN32)
 static void name_the_proxy(const char *value) {
     static const char *const names[] = {"http_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY"};
     for (size_t index = 0; index < sizeof names / sizeof names[0]; index++) {
-        if (value == NULL) {
-            unsetenv(names[index]);
-        } else {
-            setenv(names[index], value, 1);
-        }
+        set_variable(names[index], value);
     }
 }
 
@@ -212,7 +208,6 @@ static void plain_http_never_goes_through_the_environments_proxy(void) {
         fprintf(stderr, "this machine has no private address: only loopback is sent past the proxy here\n");
     }
 }
-#endif
 
 int main(void) {
     plain_http_reaches_the_three_loopback_hosts();
@@ -220,8 +215,6 @@ int main(void) {
     a_plain_http_redirect_stays_on_the_loopback_hosts();
     plain_http_to_the_private_network_is_refused_unless_listed();
     no_detail_tells_a_urls_user_part_query_or_fragment();
-#if !defined(_WIN32)
     plain_http_never_goes_through_the_environments_proxy();
-#endif
     return check_summary("shipped_test");
 }

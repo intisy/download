@@ -141,17 +141,17 @@ static void chunks_reach_the_sink_as_they_arrive(unsigned short port) {
 
 static void a_sink_answering_stop_ends_the_transfer(unsigned short port) {
     char url[128];
-    path_url(url, sizeof url, port, "/stalled");
+    path_url(url, sizeof url, port, "/held");
     download_request request = request_for(url, 0);
-    request.idle_milliseconds = LONG_STALL_MILLISECONDS * 2;
+    request.idle_milliseconds = NOT_TIMED_MILLISECONDS * 2;
     heard listener;
     memset(&listener, 0, sizeof listener);
     listener.stop_after_first = 1;
     unsigned long long started = http_now_milliseconds();
     download_answer answer = stream_into(&listener, &request);
     unsigned long long elapsed = http_now_milliseconds() - started;
-    CHECK(answer.outcome == DOWNLOAD_STOPPED_BY_SINK);
-    CHECK(listener.calls == 1 && listener.ends == 1 && listener.end_outcome == DOWNLOAD_STOPPED_BY_SINK);
+    CHECK_AT_ONCE(answer.outcome == DOWNLOAD_STOPPED_BY_SINK);
+    CHECK_AT_ONCE(listener.calls == 1 && listener.ends == 1 && listener.end_outcome == DOWNLOAD_STOPPED_BY_SINK);
     CHECK(elapsed < LONG_STALL_MILLISECONDS);
     download_answer_release(&answer);
 }
@@ -169,14 +169,14 @@ static void stop_later(void *argument) {
 
 static void a_token_stops_the_transfer_from_another_thread(unsigned short port) {
     char url[128];
-    path_url(url, sizeof url, port, "/stalled");
+    path_url(url, sizeof url, port, "/held");
     download_cancel *token = download_cancel_create();
     CHECK(token != NULL);
     if (token == NULL) {
         return;
     }
     download_request request = request_for(url, 0);
-    request.idle_milliseconds = LONG_STALL_MILLISECONDS * 2;
+    request.idle_milliseconds = NOT_TIMED_MILLISECONDS * 2;
     request.cancel = token;
     delayed_stop stop = {token, 500};
     test_thread_start start = {stop_later, &stop};
@@ -191,12 +191,12 @@ static void a_token_stops_the_transfer_from_another_thread(unsigned short port) 
     if (elapsed >= stop.delay + MARGIN_MILLISECONDS) {
         fprintf(stderr, "a stop after %u ms ended the transfer after %llu ms\n", stop.delay, elapsed);
     }
-    CHECK(answer.outcome == DOWNLOAD_CANCELLED);
-    CHECK(listener.ends == 1 && listener.end_outcome == DOWNLOAD_CANCELLED);
+    CHECK_AT_ONCE(answer.outcome == DOWNLOAD_CANCELLED);
+    CHECK_AT_ONCE(listener.ends == 1 && listener.end_outcome == DOWNLOAD_CANCELLED);
     CHECK(elapsed < stop.delay + MARGIN_MILLISECONDS);
     download_answer_release(&answer);
     answer = stream_into(&listener, &request);
-    CHECK(answer.outcome == DOWNLOAD_CANCELLED);
+    CHECK_AT_ONCE(answer.outcome == DOWNLOAD_CANCELLED);
     download_answer_release(&answer);
     download_cancel_release(token);
 }
@@ -208,7 +208,7 @@ static void a_token_stops_the_transfer_from_another_thread(unsigned short port) 
  */
 static void many_stops_at_every_moment_each_end_their_transfer(unsigned short port) {
     char url[128];
-    path_url(url, sizeof url, port, "/stalled");
+    path_url(url, sizeof url, port, "/held");
     unsigned worst = 0;
     for (unsigned round = 0; round < STOP_ROUNDS; round++) {
         download_cancel *token = download_cancel_create();
@@ -217,7 +217,7 @@ static void many_stops_at_every_moment_each_end_their_transfer(unsigned short po
             return;
         }
         download_request request = request_for(url, 0);
-        request.idle_milliseconds = LONG_STALL_MILLISECONDS * 2;
+        request.idle_milliseconds = NOT_TIMED_MILLISECONDS * 2;
         request.cancel = token;
         delayed_stop stop = {token, (round * 7u) % 60u};
         test_thread_start start = {stop_later, &stop};
@@ -233,8 +233,8 @@ static void many_stops_at_every_moment_each_end_their_transfer(unsigned short po
         if (answer.outcome != DOWNLOAD_CANCELLED || listener.ends != 1) {
             fprintf(stderr, "round %u, stopped after %u ms: outcome %d, %d ends: %s\n", round, stop.delay,
                     (int)answer.outcome, listener.ends, answer.detail);
-            check_failures++;
         }
+        CHECK_AT_ONCE(answer.outcome == DOWNLOAD_CANCELLED && listener.ends == 1);
         download_answer_release(&answer);
         download_cancel_release(token);
     }
@@ -401,6 +401,7 @@ static const http_route routes[] = {
     {"/events", 200, "Content-Type: text/event-stream\r\n", NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL,
      PART_PAUSE_MILLISECONDS, 0, parts, NULL},
     {"/stalled", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, LONG_STALL_MILLISECONDS, 0, stalled_parts, NULL},
+    {"/held", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, NOT_TIMED_MILLISECONDS, 0, stalled_parts, NULL},
     {"/steady", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, STEADY_PAUSE_MILLISECONDS, 0, steady_parts, NULL},
     {"/late", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, LATE_PAUSE_MILLISECONDS, 0, late_parts, NULL},
     {"/busy", 503, NULL, "{\"error\":\"busy\"}", 16, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL},

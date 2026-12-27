@@ -74,10 +74,20 @@ static unsigned lateness_stop(lateness_watch *watch) {
     return watch->worst;
 }
 
+static int failed_at_once = 0;
+
+/** A check in a timed test that no lateness explains: a failure of it counts at once and is never repeated. */
+#define CHECK_AT_ONCE(condition)                             \
+    do {                                                     \
+        int failures_before = check_failures;                \
+        CHECK(condition);                                    \
+        failed_at_once += check_failures - failures_before;  \
+    } while (0)
+
 /**
  * Runs a test that checks a time, and again when it failed while this PC let threads wake late: what it timed was then
- * the PC. A failure on a PC that kept up counts at once, and so does the last attempt's. Only for a test that checks a
- * time: any other would lose a fault that shows only sometimes.
+ * the PC. A failure on a PC that kept up counts at once, and so do a CHECK_AT_ONCE and the last attempt's. Only for a
+ * test that checks a time: any other would lose a fault that shows only sometimes.
  */
 static void run_timed(const char *name, void (*test)(void *context), void *context) {
     int failures = check_failures;
@@ -90,7 +100,7 @@ static void run_timed(const char *name, void (*test)(void *context), void *conte
             return;
         }
         fprintf(stderr, "%s: attempt %u failed while a thread woke %u ms late\n", name, attempt, late);
-        if (late < MOST_LATENESS_MILLISECONDS || attempt == MOST_ATTEMPTS) {
+        if (failed_at_once > 0 || late < MOST_LATENESS_MILLISECONDS || attempt == MOST_ATTEMPTS) {
             return;
         }
         check_failures = failures;

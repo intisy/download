@@ -898,7 +898,8 @@ static void expect_the_connect_deadline(const char *url, const char *proxy) {
 }
 
 /** The fixture waits for a whole request, so TLS is never answered: that counts as not connected. */
-static void a_connection_ends_by_the_connect_deadline(void) {
+static void a_connection_ends_by_the_connect_deadline(void *context) {
+    (void)context;
     char url[128];
     http_fixture *silent = http_fixture_start(NULL, 0);
     CHECK(silent != NULL);
@@ -917,10 +918,16 @@ static void a_connection_ends_by_the_connect_deadline(void) {
 }
 
 /** The whole way to the host is the connection, so a proxy that is reached and then says nothing is none yet. */
-static void a_silent_proxy_ends_by_the_connect_deadline(http_proxy_mode mode, const char *first_bytes) {
+typedef struct silent_proxy {
+    http_proxy_mode mode;
+    const char *first_bytes;
+} silent_proxy;
+
+static void a_silent_proxy_ends_by_the_connect_deadline(void *context) {
+    const silent_proxy *silent = context;
     char name[64];
     size_t length;
-    http_fixture *proxy = http_fixture_start_proxy(mode, NULL);
+    http_fixture *proxy = http_fixture_start_proxy(silent->mode, NULL);
     CHECK(proxy != NULL);
     if (proxy == NULL) {
         return;
@@ -929,7 +936,8 @@ static void a_silent_proxy_ends_by_the_connect_deadline(http_proxy_mode mode, co
     expect_the_connect_deadline("https://target.invalid/file", name);
     free(http_fixture_stop(proxy));
     const unsigned char *bytes = http_fixture_tunnel_bytes(proxy, &length);
-    CHECK(length >= strlen(first_bytes) && memcmp(bytes, first_bytes, strlen(first_bytes)) == 0);
+    size_t expected = strlen(silent->first_bytes);
+    CHECK(length >= expected && memcmp(bytes, silent->first_bytes, expected) == 0);
     http_fixture_free(proxy);
 }
 
@@ -958,9 +966,11 @@ int main(void) {
     authorization_follows_a_redirect_to_the_same_host();
     authorization_is_not_sent_after_a_redirect_to_another_port();
     run_timed("a_fetch_never_outlives_its_deadline", a_fetch_never_outlives_its_deadline, NULL);
-    a_connection_ends_by_the_connect_deadline();
-    a_silent_proxy_ends_by_the_connect_deadline(HTTP_PROXY_KEEPS_SILENT, "CONNECT target.invalid:443 ");
-    a_silent_proxy_ends_by_the_connect_deadline(HTTP_PROXY_OPENS_A_SILENT_TUNNEL, "\x16\x03");
+    run_timed("a_connection_ends_by_the_connect_deadline", a_connection_ends_by_the_connect_deadline, NULL);
+    silent_proxy no_answer = {HTTP_PROXY_KEEPS_SILENT, "CONNECT target.invalid:443 "};
+    silent_proxy silent_tunnel = {HTTP_PROXY_OPENS_A_SILENT_TUNNEL, "\x16\x03"};
+    run_timed("a proxy that never answers", a_silent_proxy_ends_by_the_connect_deadline, &no_answer);
+    run_timed("a tunnel that stays silent", a_silent_proxy_ends_by_the_connect_deadline, &silent_tunnel);
     the_connect_deadline_ends_no_transfer_that_connected();
     post_sends_its_body_and_type();
     a_write_is_never_redirected_to_the_same_host_or_another();

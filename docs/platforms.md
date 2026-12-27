@@ -90,22 +90,27 @@ pausing 700 ms between parts, the first part reached the sink well before the la
 
 The library overwrites its own blocks before it frees them. What it hands over is copied by the stack, and neither
 offers a way to have its copies overwritten. Measured on 2026-12-26 and 2026-12-27 by searching the process's own
-memory for a text, in UTF-8 and in wide characters, after the answer was released; no test holds it. The https column
-is TLS 1.3 to a server on the same PC, in a build made for the measurement that took the server's own certificate.
+memory for a text, in UTF-8 and in wide characters, after the answer was released; no test holds it. WinHTTP is that of
+Windows 11 build 26300, libcurl is 8.5.0 with OpenSSL 3.0.13 on Ubuntu 24.04 (x86_64). https is TLS 1.3 to a server on
+the same machine: on Windows in a build made for the measurement that took the server's own certificate, on Ubuntu with
+that certificate trusted by the system.
 
-| what | WinHTTP, http | WinHTTP, https | libcurl 8.5.0, http |
-|---|---|---|---|
-| the url | kept | kept | kept |
-| a redirect's target | kept | kept | kept |
-| request header lines, the authorization included | kept | kept | kept |
-| the body sent | not found | not found | kept |
-| header lines answered, asked for or not | kept | kept | kept |
-| the body answered, a short one | kept | kept | kept |
-| the proxy's password as written | not found | not found | not found |
-| the proxy's user and password in base64 | kept | kept | not measured |
+| what | WinHTTP, http | WinHTTP, https | libcurl, http | libcurl, https |
+|---|---|---|---|---|
+| the url | kept | kept | kept | kept |
+| a redirect's target | kept | kept | kept | kept |
+| request header lines, the authorization included | kept | kept | kept | kept |
+| the body sent | not found | not found | kept | kept |
+| header lines answered, asked for or not | kept | kept | kept | kept |
+| the body answered, a short one | kept | kept | kept in some runs | kept in some runs |
+| the proxy's password as written | not found | not found | not found | not found |
+| the proxy's user and password in base64 | kept | kept | kept | not found |
 
-- libcurl over https was not measured.
-- base64 hides nothing: a proxy's password can be read from what WinHTTP keeps.
+- "Not found" is what one search saw, not a promise: freed memory is kept until something else is written there, so
+  another order of requests can leave what this one did not.
+- The credentials not found with libcurl over https had been sent: the proxy opened its tunnel only to a request that
+  carried Basic credentials, and the target's name resolves nowhere, so the 200 came through that tunnel.
+- base64 hides nothing: a proxy's password can be read from what is kept.
 - libcurl's receive buffer is handed to the callbacks, but its documentation forbids changing a header line there and
   does not allow it for the body, so neither is overwritten. The header lines in the list it is given are the one
   copy it lets the caller reach, and they are overwritten.

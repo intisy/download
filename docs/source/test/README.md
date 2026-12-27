@@ -2,6 +2,7 @@ The tests. Every rule of the design is a test against `http_fixture.c`, a loopba
 
 <!-- generated: source-children -->
 - [CMakeLists.txt](../../../test/CMakeLists.txt) - one executable per test, which library each links (the shipped one or the test-hooks one), and the stand-in libcurl
+- [allocation_failure.h](../../../test/allocation_failure.h) - when a loop that fails each allocation in turn is over, and that it tried every one
 - [answer_head_test.c](../../../test/answer_head_test.c) - every header with its repeats and its own bytes, the limit of a head, and a redirect that is the answer
 - [check.h](../../../test/check.h) - the CHECK macro and the summary each test ends with
 - [environment_proxy_test.c](../../../test/environment_proxy_test.c) - the proxy variables: one table of names, values and NO_PROXY entries for both stacks, and no password told or left in freed memory

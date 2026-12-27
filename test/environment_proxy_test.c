@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "allocation_failure.h"
 #include "check.h"
 #include "download/fetch.h"
 #include "environment_support.h"
@@ -447,31 +448,37 @@ static void every_hop_is_asked_for_its_own_proxy(void) {
     end_carried_run(&run);
 }
 
+/** Fetches CARRIED_URL with the attempt-th allocation failing, 0 for none; *made is how many it made. */
+static download_outcome fetch_carried_failing_at(uint64_t attempt, uint64_t *made) {
+    download_request request = limited_request_for(CARRIED_URL, NOT_TIMED_MILLISECONDS, 16);
+    download_answer answer = empty_answer();
+    download_watch_for(SECRET);
+    download_fail_allocation_at(attempt);
+    download_fetch_into_memory(&request, &answer);
+    *made = download_allocation_attempts();
+    download_fail_allocation_at(0);
+    download_outcome outcome = answer.outcome;
+    download_answer_release(&answer);
+    CHECK(download_released_with_text() == 0);
+    download_watch_for(NULL);
+    return outcome;
+}
+
 /** Never sent past the proxy because memory ran out while it was read, and nothing of the password left behind. */
 static void running_out_of_memory_is_said_and_leaves_no_password(void) {
     carried_run run;
-    uint64_t attempt = 0;
-    download_outcome outcome = DOWNLOAD_OUT_OF_MEMORY;
+    uint64_t clean_run;
+    uint64_t made;
+    int is_over = 0;
     start_carried_run(&run);
     set_variable("NO_PROXY", "other.invalid");
     download_allow_plain_http(1);
-    while (outcome == DOWNLOAD_OUT_OF_MEMORY && attempt < ATTEMPT_LIMIT) {
-        download_request request = limited_request_for(CARRIED_URL, NOT_TIMED_MILLISECONDS, 16);
-        download_answer answer = empty_answer();
-        download_watch_for(SECRET);
-        download_fail_allocation_at(++attempt);
-        download_fetch_into_memory(&request, &answer);
-        download_fail_allocation_at(0);
-        outcome = answer.outcome;
-        if (outcome != DOWNLOAD_OUT_OF_MEMORY && outcome != DOWNLOAD_RECEIVED) {
-            fprintf(stderr, "allocation %llu failing: outcome %d status %ld: %s\n", (unsigned long long)attempt,
-                    (int)outcome, answer.status, answer.detail);
-        }
-        download_answer_release(&answer);
-        CHECK(download_released_with_text() == 0);
-        download_watch_for(NULL);
+    CHECK(fetch_carried_failing_at(0, &clean_run) == DOWNLOAD_RECEIVED);
+    for (uint64_t attempt = 1; !is_over && attempt <= ATTEMPT_LIMIT; attempt++) {
+        download_outcome outcome = fetch_carried_failing_at(attempt, &made);
+        is_over = ends_failure_loop("a fetch through a variable's proxy", attempt, clean_run, made, outcome);
     }
-    CHECK(outcome == DOWNLOAD_RECEIVED && attempt > 1);
+    CHECK(is_over);
     download_allow_plain_http(0);
     end_carried_run(&run);
 }

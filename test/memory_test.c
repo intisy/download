@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "allocation_failure.h"
 #include "check.h"
 #include "download/fetch.h"
 #include "download/file.h"
@@ -98,28 +99,33 @@ static void expect_nothing_carried(fetch_way way, const download_answer *answer,
     }
 }
 
+/** One such fetch, released again; *made is how many allocations it made. */
+static download_outcome try_failing_at(fetch_way way, const char *url, uint64_t attempt, uint64_t *made) {
+    char *path = NULL;
+    download_answer answer = fetch_failing_at(way, url, attempt, made, &path);
+    download_outcome outcome = answer.outcome;
+    if (attempt != 0 && *made >= attempt) {
+        expect_nothing_carried(way, &answer, path, attempt);
+    } else if (outcome != DOWNLOAD_RECEIVED) {
+        fprintf(stderr, "%s: with nothing failing it answered %d: %s\n", way_names[way], (int)outcome,
+                answer.detail);
+    }
+    download_release(path);
+    download_answer_release(&answer);
+    return outcome;
+}
+
 /** Every allocation one way of fetching makes, failed in turn, answers OUT_OF_MEMORY and carries nothing. */
 static void every_allocation_answers_out_of_memory_when_it_fails(fetch_way way, const char *url) {
-    uint64_t attempt = 1;
-    for (; attempt <= ATTEMPT_LIMIT; attempt++) {
-        uint64_t attempts = 0;
-        char *path = NULL;
-        download_answer answer = fetch_failing_at(way, url, attempt, &attempts, &path);
-        if (attempts < attempt) {
-            if (answer.outcome != DOWNLOAD_RECEIVED) {
-                fprintf(stderr, "%s: with nothing failing it answered %d: %s\n", way_names[way], (int)answer.outcome,
-                        answer.detail);
-            }
-            CHECK(answer.outcome == DOWNLOAD_RECEIVED);
-            download_release(path);
-            download_answer_release(&answer);
-            break;
-        }
-        expect_nothing_carried(way, &answer, path, attempt);
-        download_release(path);
-        download_answer_release(&answer);
+    uint64_t clean_run;
+    uint64_t made;
+    int is_over = 0;
+    CHECK(try_failing_at(way, url, 0, &clean_run) == DOWNLOAD_RECEIVED);
+    for (uint64_t attempt = 1; !is_over && attempt <= ATTEMPT_LIMIT; attempt++) {
+        download_outcome outcome = try_failing_at(way, url, attempt, &made);
+        is_over = ends_failure_loop(way_names[way], attempt, clean_run, made, outcome);
     }
-    CHECK(attempt > 1 && attempt <= ATTEMPT_LIMIT);
+    CHECK(is_over);
 }
 
 /** The server's word alone reserves no more than a step, however much it declares. */

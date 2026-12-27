@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "allocation_failure.h"
 #include "check.h"
 #include "download/fetch.h"
 #include "download/file.h"
@@ -189,27 +190,37 @@ static void an_answer_changed_by_its_caller_leaves_nothing(unsigned short port) 
     expect_nothing_left("an answer its caller changed", 0);
 }
 
+/** Fetches with the attempt-th allocation failing, 0 for none; *made is how many it made. */
+static download_outcome fetch_failing_at(const download_request *request, uint64_t attempt, uint64_t *made) {
+    download_answer answer = empty_answer();
+    download_watch_for(SECRET);
+    download_fail_allocation_at(attempt);
+    download_fetch_into_memory(request, &answer);
+    *made = download_allocation_attempts();
+    download_fail_allocation_at(0);
+    download_outcome outcome = answer.outcome;
+    download_answer_release(&answer);
+    expect_nothing_left("running out of memory", attempt);
+    return outcome;
+}
+
 static void running_out_of_memory_leaves_nothing(unsigned short port) {
     char url[200];
-    uint64_t attempt = 0;
-    download_outcome outcome = DOWNLOAD_OUT_OF_MEMORY;
     url_of(url, sizeof url, "127.0.0.1", port, "/start");
     download_request request = limited_request_for(url, 10000, LIMIT);
     request.authorization = "token " SECRET;
     request.header_lines = secret_lines;
     request.secret_header_lines = secret_lines;
     request.response_header_names = asked_names;
-    while (outcome == DOWNLOAD_OUT_OF_MEMORY && attempt < ATTEMPT_LIMIT) {
-        download_answer answer = empty_answer();
-        download_watch_for(SECRET);
-        download_fail_allocation_at(++attempt);
-        download_fetch_into_memory(&request, &answer);
-        download_fail_allocation_at(0);
-        outcome = answer.outcome;
-        download_answer_release(&answer);
-        expect_nothing_left("running out of memory", attempt);
+    uint64_t clean_run;
+    uint64_t made;
+    CHECK(fetch_failing_at(&request, 0, &clean_run) == DOWNLOAD_RECEIVED);
+    int is_over = 0;
+    for (uint64_t attempt = 1; !is_over && attempt <= ATTEMPT_LIMIT; attempt++) {
+        download_outcome outcome = fetch_failing_at(&request, attempt, &made);
+        is_over = ends_failure_loop("a redirected fetch", attempt, clean_run, made, outcome);
     }
-    CHECK(outcome == DOWNLOAD_RECEIVED && attempt > 1);
+    CHECK(is_over);
 }
 
 static void the_proxy_credentials_leave_nothing(unsigned short port) {

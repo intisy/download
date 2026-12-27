@@ -451,6 +451,46 @@ static void a_credential_in_header_lines_is_refused_unsent(void) {
     }
 }
 
+/** Held to the rule an answer's headers are held to, so what one takes in another may hand on. */
+static void a_header_line_http_does_not_allow_is_refused_unsent(void) {
+    static const char *const lines[] = {"X-(N): a", "X-\xC3\xA9: a", "X A: a", "X-A : a", ": a", "X-A: a\x01",
+                                        "X-A: a\x7F", "X-A: a\x1B[0m"};
+    for (size_t index = 0; index < sizeof lines / sizeof lines[0]; index++) {
+        const char *const one[] = {lines[index], NULL};
+        download_request shared = limited_request_for(NULL, NOT_TIMED_MILLISECONDS, 16);
+        shared.header_lines = one;
+        CHECK(refused_unsent(&shared, "/file"));
+        download_request secret = limited_request_for(NULL, NOT_TIMED_MILLISECONDS, 16);
+        secret.secret_header_lines = one;
+        CHECK(refused_unsent(&secret, "/file"));
+    }
+    download_request authorization = limited_request_for(NULL, NOT_TIMED_MILLISECONDS, 16);
+    authorization.authorization = "token a\x01";
+    CHECK(refused_unsent(&authorization, "/file"));
+    download_request validator = limited_request_for(NULL, NOT_TIMED_MILLISECONDS, 16);
+    validator.etag = "\"a\x01\"";
+    CHECK(refused_unsent(&validator, "/file"));
+    static const char *const names[] = {"X-(N)", NULL};
+    download_request asked = limited_request_for(NULL, NOT_TIMED_MILLISECONDS, 16);
+    asked.response_header_names = names;
+    CHECK(refused_unsent(&asked, "/file"));
+}
+
+/** Two lengths in one request are read differently by a proxy and the server behind it. */
+static void a_header_that_frames_the_body_is_refused_by_its_name(void) {
+    static const char *const lines[] = {"content-length: 7", "Transfer-Encoding: chunked"};
+    static const char *const names[] = {"Content-Length", "Transfer-Encoding"};
+    for (size_t index = 0; index < 4; index++) {
+        const char *const one[] = {"Accept: */*", lines[index / 2], NULL};
+        download_request request = limited_request_for("http://127.0.0.1:9/file", NOT_TIMED_MILLISECONDS, 16);
+        request.header_lines = index % 2 == 0 ? one : NULL;
+        request.secret_header_lines = index % 2 == 0 ? NULL : one;
+        download_answer answer = send_request(&request);
+        CHECK(answer.outcome == DOWNLOAD_REFUSED && strstr(answer.detail, names[index / 2]) != NULL);
+        download_answer_release(&answer);
+    }
+}
+
 static void a_deadline_past_the_largest_int_is_refused_unsent(void) {
     unsigned past = 0x80000000u;
     download_request deadline = limited_request_for(NULL, past, 16);
@@ -709,11 +749,11 @@ static void a_header_an_older_windows_cannot_write_is_refused_by_its_name(void) 
     static const char *const lines[] = {"X-Plain: a", "X-Wide: s3cr3t \xC3\xA9", "X-After: b", NULL};
     download_request request = limited_request_for("http://127.0.0.1:9/file", NOT_TIMED_MILLISECONDS, 16);
     request.header_lines = lines;
-    download_windows_refuse_wire_headers(1);
+    download_windows_refuse_header_forms(1);
     download_windows_write_in_code_page(20127);
     download_answer answer = send_request(&request);
     download_windows_write_in_code_page(0);
-    download_windows_refuse_wire_headers(0);
+    download_windows_refuse_header_forms(0);
     CHECK(answer.outcome == DOWNLOAD_REFUSED && strstr(answer.detail, "the header X-Wide, so http") != NULL);
     CHECK(strstr(answer.detail, "s3cr3t") == NULL && answer.fix != NULL);
     download_answer_release(&answer);
@@ -975,13 +1015,15 @@ int main(void) {
     header_lines_are_sent();
     a_header_past_ascii_is_sent_as_its_bytes();
 #if defined(_WIN32)
-    download_windows_refuse_wire_headers(1);
+    download_windows_refuse_header_forms(1);
     header_lines_are_sent();
     a_header_past_ascii_is_sent_as_its_bytes();
-    download_windows_refuse_wire_headers(0);
+    download_windows_refuse_header_forms(0);
     a_header_an_older_windows_cannot_write_is_refused_by_its_name();
 #endif
     a_credential_in_header_lines_is_refused_unsent();
+    a_header_line_http_does_not_allow_is_refused_unsent();
+    a_header_that_frames_the_body_is_refused_by_its_name();
     a_deadline_past_the_largest_int_is_refused_unsent();
     a_url_holding_a_blank_or_a_control_character_is_refused_unsent();
     a_head_request_is_answered_without_a_body();

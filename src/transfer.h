@@ -55,6 +55,7 @@ typedef struct transfer {
     transfer_stop stop;
     size_t name_count;
     size_t head_size;
+    header_line held;
     header_list headers;
 } transfer;
 
@@ -70,10 +71,13 @@ void transfer_begin_response(transfer *state, long status);
  * request asked for or the consumer hears them all; 0 with the stop set when memory ran out, the head has grown past
  * DOWNLOAD_HEAD_LIMIT or HTTP does not allow the line.
  *
- * @implNote A libcurl that does not join a folded line hands on its rest as a line, which begins with a blank: no name
- * does, so the answer is refused and the rest never dropped without a word.
+ * @implNote libcurl before 8.18.0 hands on the rest of a folded line as a line of its own, so each is held until the
+ * next one or transfer_end_header_lines tells that it is whole.
  */
 int transfer_take_header_line(transfer *state, const char *line, size_t length);
+
+/** Takes the last header line, once the head has ended; 0 as transfer_take_header_line. */
+int transfer_end_header_lines(transfer *state);
 
 /** Whether a redirect is followed: only a GET's is, and not where the request wants it answered. */
 int transfer_follows_redirects(const transfer *state);

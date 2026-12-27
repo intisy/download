@@ -259,14 +259,18 @@ static int is_fast_fallback_refused(void) {
     return fast_fallback_refused;
 }
 
-static int wire_headers_refused;
+static int header_forms_refused;
 
-void download_windows_refuse_wire_headers(int refused) {
-    wire_headers_refused = refused;
+void download_windows_refuse_header_forms(int count) {
+    header_forms_refused = count;
 }
 
 static int is_wire_header_refused(void) {
-    return wire_headers_refused;
+    return header_forms_refused >= 1;
+}
+
+static int is_text_header_refused(void) {
+    return header_forms_refused >= 2;
 }
 
 static unsigned code_page_stand_in;
@@ -308,6 +312,10 @@ static int is_fast_fallback_refused(void) {
 }
 
 static int is_wire_header_refused(void) {
+    return 0;
+}
+
+static int is_text_header_refused(void) {
     return 0;
 }
 
@@ -430,7 +438,7 @@ static wchar_t *from_code_page(const char *bytes) {
 /** The head read as text and written back in the machine's code page, its length in *length. */
 static char *code_page_head(HINTERNET handle, size_t *length, int *out_of_memory) {
     DWORD size = 0;
-    wchar_t *wide = query_head(handle, 0, &size, out_of_memory);
+    wchar_t *wide = is_text_header_refused() ? NULL : query_head(handle, 0, &size, out_of_memory);
     if (wide == NULL) {
         return NULL;
     }
@@ -485,7 +493,7 @@ static int take_header_lines(transfer *state, const char *head, size_t length) {
         }
         line = next + 2;
     }
-    return 1;
+    return transfer_end_header_lines(state);
 }
 
 /** @implNote Behind a named proxy the one name WinHTTP looks up is the proxy's, so the url's host is not to blame. */
@@ -992,6 +1000,11 @@ static int read_head(transfer *state, hop *current) {
     size_t length = 0;
     transfer_begin_response(state, status);
     char *head = raw_headers(current->handle, &length, &out_of_memory);
+    if (head == NULL && !out_of_memory) {
+        download_refuse(state->answer, DOWNLOAD_NETWORK_FIX, "Windows did not hand out the headers %s answered with",
+                        state->shown_url);
+        return 0;
+    }
     int is_taken = head == NULL || take_header_lines(state, head, length);
     download_release(head);
     if (!is_taken) {

@@ -215,8 +215,12 @@ Measured with WinHTTP of Windows 11 and libcurl 8.19.0 (2026-12-27):
   blank or a letter past ASCII inside, an empty one, and a value with a control character. libcurl hands all of them on
   but the zero byte, so the library holds the rule itself (`answer_head_test`). A blank between a name and
   its colon WinHTTP takes away unseen, as RFC 9112 asks of a proxy, where libcurl's answer is refused.
-- **A folded line** is joined by both. A libcurl that does not join it hands its rest on as a line of its own, which
-  refuses the answer (a stand-in libcurl).
+- **A folded line** is joined by WinHTTP, which puts two blanks in the place of the line end and keeps those that
+  follow, and for the header callback by libcurl from 8.18.0 on. An older one, as Debian 13, Ubuntu 24.04
+  and macOS ship, hands its rest on as a line of its own, so the library joins it itself (a stand-in libcurl).
+- **A line starting with `HTTP/` in the middle of a head** is no status line: only the first of a head is read as one.
+- **Windows hands out the head in two forms**, its bytes and its text; an answer it hands out in neither is refused,
+  never taken for one without headers.
 - **WinHTTP refuses a head past 64 KiB** (12182), which answers as the library's own limit does. libcurl takes 100 KB in
   one line and 300 KB in all.
 

@@ -124,16 +124,47 @@ static void expect_refused_unheard(const download_answer *answer, const char *wh
     }
 }
 
+static void expect_head_refused(const download_answer *answer, const char *what) {
+    if (answer->outcome != DOWNLOAD_REFUSED || strstr(answer->detail, "more than 65536 bytes of headers") == NULL ||
+        answer->fix == NULL) {
+        fprintf(stderr, "%s: outcome %d: %s\n", what, (int)answer->outcome, answer->detail);
+        check_failures++;
+    }
+}
+
 /** Handed on as it is, such a header would say something else to whoever reads it next. */
 static void a_header_that_breaks_the_rules_of_http_is_refused(unsigned short port) {
     static const char *const paths[] = {"/cr-in-name", "/nul-in-name", "/blank-in-name", "/no-name",
                                         "/letter-in-name", "/cr-in-value", "/nul-in-value", "/control-in-value",
-                                        "/delete-in-value"};
+                                        "/delete-in-value", "/status-line-in-head"};
     for (size_t index = 0; index < sizeof paths / sizeof paths[0]; index++) {
         download_answer answer = stream_path(port, paths[index], 0);
         expect_refused_unheard(&answer, paths[index]);
         download_answer_release(&answer);
     }
+}
+
+/** A redirect is read as strictly as any answer, and its body's trailers say nothing of the next one. */
+static void a_followed_redirect_is_held_to_the_rules_too(unsigned short port) {
+    download_answer answer = stream_path(port, "/start-with-a-bad-header", 0);
+    expect_refused_unheard(&answer, "/start-with-a-bad-header");
+    download_answer_release(&answer);
+    expect_headers(port, "/start-with-a-trailer", "X-Landed=yes\n");
+}
+
+/** WinHTTP puts blanks in the place of the line end and keeps those that follow it, which means the same. */
+#if defined(_WIN32)
+#define JOINED "a   rest"
+#define JOINED_WITH_A_COLON "a  \tX-Forged: b"
+#else
+#define JOINED "a rest"
+#define JOINED_WITH_A_COLON "a X-Forged: b"
+#endif
+
+static void a_folded_line_is_joined(unsigned short port) {
+    expect_headers(port, "/folded", "X-Folded=" JOINED "\n");
+    expect_headers(port, "/folded-with-a-colon", "X-Folded=" JOINED_WITH_A_COLON "\n");
+    CHECK(strstr(listener.text, "X-Forged=") == NULL);
 }
 
 #if !defined(_WIN32)
@@ -143,24 +174,49 @@ static void a_blank_before_the_colon_is_refused(unsigned short port) {
     download_answer_release(&answer);
 }
 
-/** The stand-in libcurl hands on each line as it came, as one older than 7.80 may. */
-static void a_folded_line_that_libcurl_does_not_join_is_refused(void) {
-    static const char *const urls[] = {"https://forge.invalid/folded", "https://forge.invalid/folded-with-a-colon",
-                                       "https://forge.invalid/nul-in-a-header"};
-    download_curl_use_library(DOWNLOAD_FAKE_CURL);
-    for (size_t index = 0; index < sizeof urls / sizeof urls[0]; index++) {
-        download_request request = request_for(urls[index], NOT_TIMED_MILLISECONDS);
-        download_answer answer = stream_of_size(&request, sizeof(download_stream));
-        expect_refused_unheard(&answer, urls[index]);
+static void expect_from_the_stand_in(const char *url, const char *expected) {
+    download_request request = request_for(url, NOT_TIMED_MILLISECONDS);
+    download_answer answer = stream_of_size(&request, sizeof(download_stream));
+    if (expected == NULL) {
+        expect_refused_unheard(&answer, url);
         CHECK(strstr(answer.detail, "a header HTTP does not allow") != NULL && answer.fix != NULL);
-        download_answer_release(&answer);
+    } else if (answer.outcome != DOWNLOAD_RECEIVED || strcmp(listener.text, expected) != 0) {
+        fprintf(stderr, "%s: outcome %d %s, heard\n%s\n", url, (int)answer.outcome, answer.detail, listener.text);
+        check_failures++;
     }
+    download_answer_release(&answer);
+}
+
+/** The stand-in libcurl hands on each line as it came, as one before 8.18.0 does. */
+static void a_libcurl_that_joins_no_folded_line_answers_alike(void) {
+    download_curl_use_library(DOWNLOAD_FAKE_CURL);
+    expect_from_the_stand_in("https://forge.invalid/folded", "X-Folded=a rest\n");
+    expect_from_the_stand_in("https://forge.invalid/folded-with-a-colon", "X-Folded=a X-Forged: b\n");
+    expect_from_the_stand_in("https://forge.invalid/folded-thrice", "X-Folded=a b c\nX-Next=d\n");
+    expect_from_the_stand_in("https://forge.invalid/folded-from-nothing", "X-Folded=a\n");
+    expect_from_the_stand_in("https://forge.invalid/folded-first", NULL);
+    expect_from_the_stand_in("https://forge.invalid/status-line-in-head", NULL);
+    expect_from_the_stand_in("https://forge.invalid/nul-in-a-folded-line", NULL);
+    expect_from_the_stand_in("https://forge.invalid/nul-in-a-header", NULL);
+    download_request request = request_for("https://forge.invalid/folded-for-ever", NOT_TIMED_MILLISECONDS);
+    download_answer answer = stream_of_size(&request, sizeof(download_stream));
+    expect_head_refused(&answer, "/folded-for-ever");
+    download_answer_release(&answer);
     download_curl_use_library(NULL);
 }
 #else
 /** WinHTTP takes the blank away before anyone sees it, as RFC 9112 asks of a proxy. */
 static void a_blank_before_the_colon_is_gone(unsigned short port) {
     expect_headers(port, "/blank-after-name", "X-A=b\n");
+}
+
+static void headers_windows_does_not_hand_out_refuse_the_answer(unsigned short port) {
+    download_windows_refuse_header_forms(2);
+    download_answer answer = stream_path(port, "/repeats", 0);
+    expect_refused_unheard(&answer, "headers not handed out");
+    CHECK(strstr(answer.detail, "headers") != NULL && answer.fix != NULL);
+    download_answer_release(&answer);
+    download_windows_refuse_header_forms(0);
 }
 #endif
 
@@ -186,14 +242,6 @@ static void a_trailer_is_no_header(unsigned short port) {
     CHECK(answer.outcome == DOWNLOAD_RECEIVED && listener.headers > 0);
     CHECK(strstr(listener.text, "X-Late") == NULL);
     download_answer_release(&answer);
-}
-
-static void expect_head_refused(const download_answer *answer, const char *what) {
-    if (answer->outcome != DOWNLOAD_REFUSED || strstr(answer->detail, "more than 65536 bytes of headers") == NULL ||
-        answer->fix == NULL) {
-        fprintf(stderr, "%s: outcome %d: %s\n", what, (int)answer->outcome, answer->detail);
-        check_failures++;
-    }
 }
 
 static void a_head_past_the_limit_is_refused_unheard(unsigned short port) {
@@ -293,6 +341,12 @@ static const http_route routes[] = {
     {"/nul-in-value", 200, "X-A: a\x06\x62\r\nX-B: b\r\n", "ok", 2, THE_WHOLE_BODY},
     {"/control-in-value", 200, "X-A: a\x01\x62\r\n", "ok", 2, THE_WHOLE_BODY},
     {"/delete-in-value", 200, "X-A: a\x7F\r\n", "ok", 2, THE_WHOLE_BODY},
+    {"/status-line-in-head", 200, "X-A: a\r\nHTTP/1.1 500 Forged: yes\r\nX-B: b\r\n", "ok", 2, THE_WHOLE_BODY},
+    {"/folded", 200, "X-Folded: a\r\n rest\r\n", "ok", 2, THE_WHOLE_BODY},
+    {"/folded-with-a-colon", 200, "X-Folded: a\r\n\tX-Forged: b\r\n", "ok", 2, THE_WHOLE_BODY},
+    {"/start-with-a-bad-header", 302, "X-A: a\x01\r\nLocation: /landing\r\n", "", 0, THE_WHOLE_BODY},
+    {"/start-with-a-trailer", 302, "Location: /landing\r\n", NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, 0, 0,
+     trailed_parts, "X A: 1\r\n"},
     {"/trailed", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, 0, 0, trailed_parts, "X-Late: 1\r\n"},
     {"/fits", 200, fitting_value, "ok", 2, THE_WHOLE_BODY},
     {"/long", 200, long_value, "ok", 2, THE_WHOLE_BODY},
@@ -316,18 +370,21 @@ static void run_every_test(http_fixture *server) {
     every_header_is_heard_with_its_repeats_in_order(port);
     a_value_past_ascii_keeps_its_bytes(port);
 #if defined(_WIN32)
-    download_windows_refuse_wire_headers(1);
+    download_windows_refuse_header_forms(1);
     a_value_past_ascii_keeps_its_bytes(port);
-    download_windows_refuse_wire_headers(0);
+    download_windows_refuse_header_forms(0);
 #endif
     blanks_around_a_value_are_dropped(port);
     a_header_that_breaks_the_rules_of_http_is_refused(port);
 #if !defined(_WIN32)
     a_blank_before_the_colon_is_refused(port);
-    a_folded_line_that_libcurl_does_not_join_is_refused();
+    a_libcurl_that_joins_no_folded_line_answers_alike();
 #else
     a_blank_before_the_colon_is_gone(port);
+    headers_windows_does_not_hand_out_refuse_the_answer(port);
 #endif
+    a_folded_line_is_joined(port);
+    a_followed_redirect_is_held_to_the_rules_too(port);
     a_request_of_the_shape_before_follows_a_redirect(port);
     a_trailer_is_no_header(port);
     a_head_past_the_limit_is_refused_unheard(port);

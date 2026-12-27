@@ -27,8 +27,11 @@ and an optional hop check for redirects. Before anything is sent the library ref
   international name is given as punycode; and `2130706433`, `0x7f000001`, `0177.0.0.1` and `127.1`, which resolvers
   read as 127.0.0.1, are refused;
 - a method that is not 1 to 16 capital letters, a GET carrying a body, a write missing its bytes;
-- any header value or line, Authorization, content type or proxy credential holding a line break, and a header line
-  with no name;
+- a header line, a header name asked for, Authorization, content type or validator that breaks the rule an answer's
+  headers are held to ([below](#every-response-header)), and a proxy credential holding a line break;
+- `Content-Length` or `Transfer-Encoding` in a caller's line, whatever its case, by its name: the library sends the
+  length of the body it is given, and a second one is read differently by a proxy and the server behind it. Whoever
+  hands a client's headers on leaves them out;
 - `Authorization`, `Proxy-Authorization` or `Cookie` in `header_lines`, whatever their case;
 - a request with neither an overall nor an idle deadline, since it could wait for ever, and any deadline past INT_MAX.
 
@@ -139,9 +142,12 @@ leaving them out is the caller's, which knows where it hands the answer. `Conten
 given as it came, never decoded.
 
 **An answer with a header HTTP does not allow is REFUSED**, whoever takes it and before any of it is heard: a name that
-is empty or holds anything but letters, digits and ``!#$%&'*+-.^_`|~``, a blank before the colon included, a control
-character other than a tab in a value, and a folded line that libcurl does not join. Handed on, such a header would say
-something else to whoever reads it next.
+is empty or holds anything but letters, digits and ``!#$%&'*+-.^_`|~``, a control character other than a tab in a value,
+and a line that is no header. Handed on, such a header would say something else to whoever reads it next. A blank before
+the colon is refused on libcurl and removed by WinHTTP before the library sees it.
+
+**A folded header is joined**: a line that begins with a blank or a tab belongs to the value before it (RFC 9112 5.2),
+with one blank between them, or with more where WinHTTP joined them. One that follows no header is refused.
 
 **An answer's headers may take 64 KiB** (`DOWNLOAD_HEAD_LIMIT`), whoever takes the answer: a longer head is REFUSED
 before any of it is heard. Both stacks accept more or less by their version, so the library holds one limit itself.

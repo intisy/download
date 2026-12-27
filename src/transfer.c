@@ -129,23 +129,12 @@ void transfer_begin_response(transfer *state, long status) {
     answer->etag = NULL;
     answer->last_modified = NULL;
     download_headers_release(&state->headers);
+    download_header_line_release(&state->held);
     state->head_size = 0;
 }
 
 static int names(const char *name, size_t length, const char *wanted) {
     return download_equal_ignoring_case(name, length, wanted);
-}
-
-/** The value without the blanks around it. */
-static const char *trimmed(const char *value, size_t *length) {
-    while (*length > 0 && (value[0] == ' ' || value[0] == '\t')) {
-        value++;
-        (*length)--;
-    }
-    while (*length > 0 && (value[*length - 1] == ' ' || value[*length - 1] == '\t')) {
-        (*length)--;
-    }
-    return value;
 }
 
 /** Keeps the first value a response sends for a slot, as WinHTTP answers a name with its first. */
@@ -190,24 +179,56 @@ static int keep_by_name(transfer *state, const char *name, size_t name_length, c
     return kept;
 }
 
-static int fits_the_head(transfer *state, size_t name_length, size_t value_length) {
-    state->head_size += name_length + value_length + strlen(": \r\n");
-    return state->head_size <= DOWNLOAD_HEAD_LIMIT;
-}
-
-int transfer_take_header_line(transfer *state, const char *line, size_t length) {
+/** Keeps the header the line holds, or sets the stop. */
+static void keep_header_line(transfer *state, const char *line, size_t length) {
     const char *colon = memchr(line, ':', length);
     size_t name_length = colon == NULL ? 0 : (size_t)(colon - line);
     size_t value_length = colon == NULL ? 0 : length - name_length - 1;
-    const char *value = trimmed(colon == NULL ? line : colon + 1, &value_length);
-    if (!fits_the_head(state, name_length, value_length)) {
-        state->stop = STOP_HEAD_TOO_LARGE;
-    } else if (!download_header_is_allowed(line, name_length, value, value_length)) {
+    const char *value = download_trim_header_value(colon == NULL ? line : colon + 1, &value_length);
+    if (!download_header_is_allowed(line, name_length, value, value_length)) {
         state->stop = STOP_HEADER_NOT_ALLOWED;
     } else if (!keep_by_name(state, line, name_length, value, value_length) ||
                (state->consumer.header != NULL &&
                 !download_headers_append(&state->headers, line, name_length, value, value_length))) {
         state->stop = STOP_OUT_OF_MEMORY;
+    }
+}
+
+int transfer_end_header_lines(transfer *state) {
+    if (state->held.length > 0) {
+        keep_header_line(state, state->held.text, state->held.length);
+    }
+    download_header_line_release(&state->held);
+    return state->stop == STOP_NONE;
+}
+
+static void join_to_held_line(transfer *state, const char *rest, size_t length) {
+    if (state->held.length == 0) {
+        state->stop = STOP_HEADER_NOT_ALLOWED;
+    } else if (!download_header_line_continue(&state->held, rest, length)) {
+        state->stop = STOP_OUT_OF_MEMORY;
+    }
+}
+
+static void hold_line(transfer *state, const char *line, size_t length) {
+    if (state->held.length > 0) {
+        keep_header_line(state, state->held.text, state->held.length);
+    }
+    if (state->stop == STOP_NONE && !download_header_line_start(&state->held, line, length)) {
+        state->stop = STOP_OUT_OF_MEMORY;
+    }
+}
+
+int transfer_take_header_line(transfer *state, const char *line, size_t length) {
+    state->head_size += length + strlen("\r\n");
+    if (state->head_size > DOWNLOAD_HEAD_LIMIT) {
+        state->stop = STOP_HEAD_TOO_LARGE;
+    } else if (length == 0) {
+        state->stop = STOP_HEADER_NOT_ALLOWED;
+    } else if (line[0] == ' ' || line[0] == '\t') {
+        join_to_held_line(state, line, length);
+    } else {
+        hold_line(state, line, length);
     }
     return state->stop == STOP_NONE;
 }
@@ -380,6 +401,7 @@ void transfer_settle_stopped(transfer *state) {
 
 void transfer_finish(transfer *state) {
     download_answer *answer = state->answer;
+    download_header_line_release(&state->held);
     download_headers_release(&state->headers);
     answer->bytes = state->bytes;
     download_sha256_hex(&state->hash, answer->sha256);

@@ -229,6 +229,7 @@ typedef struct hop {
     const char *url;
     int is_authorized;
     const hop_proxy *proxy;
+    int is_in_head;
     int location_seen;
     int redirecting;
     unsigned long long last_activity;
@@ -246,6 +247,10 @@ static int name_is(const char *line, size_t length, const char *name) {
 /** At the end of a head: a 1xx waits for the next, a redirect to follow is noted, any other is the final head. */
 static int headers_end(hop *current) {
     transfer *state = current->state;
+    current->is_in_head = 0;
+    if (!transfer_end_header_lines(state)) {
+        return 0;
+    }
     if (state->status >= 100 && state->status <= 199) {
         return 1;
     }
@@ -264,18 +269,20 @@ static int take_line(hop *current, const char *line, size_t length) {
 
 /**
  * @implNote libcurl hands a chunked answer's trailers, and the blank line ending them, to this callback too; once the
- * final head is taken they are ignored, so a trailer can neither declare a length nor answer an asked header.
+ * final head is taken, or a redirect's, they are ignored, so a trailer can neither declare a length nor answer an asked
+ * header.
  */
 static size_t take_header(char *line, size_t size, size_t count, void *context) {
     hop *current = context;
     size_t length = size * count;
     current->last_activity = download_now_milliseconds();
-    if (current->state->head_taken) {
+    if (current->state->head_taken || current->redirecting) {
         return length;
     }
-    if (length >= 5 && strncmp(line, "HTTP/", 5) == 0) {
+    if (!current->is_in_head && length >= 5 && strncmp(line, "HTTP/", 5) == 0) {
         const char *space = memchr(line, ' ', length);
         transfer_begin_response(current->state, space == NULL ? 0 : strtol(space + 1, NULL, 10));
+        current->is_in_head = 1;
         current->location_seen = 0;
         return length;
     }
@@ -662,7 +669,7 @@ static void take_hops(const curl_api *api, transfer *state) {
     char *current_url = NULL;
     for (int hop_index = 0; hop_index <= DOWNLOAD_MAXIMUM_REDIRECTS; hop_index++) {
         const char *url = current_url != NULL ? current_url : state->request.url;
-        hop current = {api, state, url, download_same_origin(state->request.url, url), NULL, 0, 0, 0};
+        hop current = {api, state, url, download_same_origin(state->request.url, url), NULL, 0, 0, 0, 0};
         char *next = NULL;
         hop_outcome outcome = perform_hop(api, &current, started, &next);
         int follows = outcome == HOP_REDIRECTED && download_may_follow(&state->request, url, next);

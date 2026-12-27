@@ -30,7 +30,8 @@ extern "C" {
  * past any proxy the system or the environment names, but for what `user_listed` adds. `method` NULL is GET, otherwise 1 to 16 capital letters; a GET
  * carries no body, and a HEAD answer is taken without one. `body` with `body_length` and `content_type` are what a write sends.
  * `header_lines`, NULL-terminated whole `Name: value` lines, are sent on every hop, so they may not carry
- * Authorization, Proxy-Authorization or Cookie. `authorization` is the whole value of an Authorization header.
+ * Authorization, Proxy-Authorization or Cookie. No line may carry Content-Length or Transfer-Encoding, which the
+ * library sends itself. `authorization` is the whole value of an Authorization header.
  * `etag` and `last_modified` are validators a previous answer carried. `deadline_milliseconds` bounds the whole
  * transfer, `idle_milliseconds` the wait for any next byte, and `connect_milliseconds` the connection (0 is 15
  * seconds, never past the deadline); 0 sets none for the first two, at least one of them must be set, and none may

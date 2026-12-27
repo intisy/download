@@ -13,6 +13,8 @@
 /** The method a request sends, "GET" when it names none. */
 const char *download_request_method(const download_request *request);
 
+int download_request_is_get(const download_request *request);
+
 int download_request_is_head(const download_request *request);
 
 /**

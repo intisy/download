@@ -73,8 +73,7 @@ enum {
     CURLE_COULDNT_RESOLVE_PROXY = 5,
     CURLE_COULDNT_RESOLVE_HOST = 6,
     CURLE_PARTIAL_FILE = 18,
-    CURLE_OPERATION_TIMEDOUT = 28,
-    CURLE_UNKNOWN_OPTION = 48
+    CURLE_OPERATION_TIMEDOUT = 28
 };
 
 typedef struct curl_slist {
@@ -230,6 +229,7 @@ typedef struct hop {
     const char *url;
     int is_authorized;
     const hop_proxy *proxy;
+    int is_in_head;
     int location_seen;
     int redirecting;
     unsigned long long last_activity;
@@ -247,6 +247,10 @@ static int name_is(const char *line, size_t length, const char *name) {
 /** At the end of a head: a 1xx waits for the next, a redirect to follow is noted, any other is the final head. */
 static int headers_end(hop *current) {
     transfer *state = current->state;
+    current->is_in_head = 0;
+    if (!transfer_end_header_lines(state)) {
+        return 0;
+    }
     if (state->status >= 100 && state->status <= 199) {
         return 1;
     }
@@ -257,33 +261,28 @@ static int headers_end(hop *current) {
     return transfer_take_head(state);
 }
 
-static int keep_line(hop *current, const char *line, size_t length) {
-    const char *colon = memchr(line, ':', length);
-    if (colon == NULL) {
-        return 1;
-    }
-    size_t name_length = (size_t)(colon - line);
-    if (transfer_keep_header(current->state, line, name_length, colon + 1, length - name_length - 1)) {
-        return 1;
-    }
-    current->state->stop = STOP_OUT_OF_MEMORY;
-    return 0;
+static int take_line(hop *current, const char *line, size_t length) {
+    length -= length > 0 && line[length - 1] == '\n';
+    length -= length > 0 && line[length - 1] == '\r';
+    return transfer_take_header_line(current->state, line, length);
 }
 
 /**
  * @implNote libcurl hands a chunked answer's trailers, and the blank line ending them, to this callback too; once the
- * final head is taken they are ignored, so a trailer can neither declare a length nor answer an asked header.
+ * final head is taken, or a redirect's, they are ignored, so a trailer can neither declare a length nor answer an asked
+ * header.
  */
 static size_t take_header(char *line, size_t size, size_t count, void *context) {
     hop *current = context;
     size_t length = size * count;
     current->last_activity = download_now_milliseconds();
-    if (current->state->head_taken) {
+    if (current->state->head_taken || current->redirecting) {
         return length;
     }
-    if (length >= 5 && strncmp(line, "HTTP/", 5) == 0) {
+    if (!current->is_in_head && length >= 5 && strncmp(line, "HTTP/", 5) == 0) {
         const char *space = memchr(line, ' ', length);
         transfer_begin_response(current->state, space == NULL ? 0 : strtol(space + 1, NULL, 10));
+        current->is_in_head = 1;
         current->location_seen = 0;
         return length;
     }
@@ -291,7 +290,7 @@ static size_t take_header(char *line, size_t size, size_t count, void *context) 
         return headers_end(current) ? length : 0;
     }
     current->location_seen = current->location_seen || name_is(line, length, "location");
-    return keep_line(current, line, length) ? length : 0;
+    return take_line(current, line, length) ? length : 0;
 }
 
 static size_t take_body(char *bytes, size_t size, size_t count, void *context) {
@@ -359,7 +358,7 @@ static int append_header(const curl_api *api, curl_slist **headers, const char *
 static curl_slist *request_headers(const curl_api *api, const hop *current, int *built) {
     const download_request *request = &current->state->request;
     curl_slist *headers = NULL;
-    int is_write = !transfer_follows_redirects(current->state);
+    int is_write = !download_request_is_get(request);
     const char *content_type = request->content_type;
     const char *names[] = {"If-None-Match: ", "If-Modified-Since: ", "Authorization: ",
                            content_type != NULL ? "Content-Type: " : "Content-Type:"};
@@ -417,13 +416,21 @@ int download_transport_takes_proxy(const char *scheme) {
 }
 
 /**
- * Keeps a SOCKS5 proxy from being offered the user's own Kerberos sign-in, which libcurl offers unasked.
+ * Keeps a SOCKS5 proxy from being offered the user's own Kerberos sign-in, which libcurl offers unasked; 0 when this
+ * libcurl cannot be kept from it.
  *
  * @implNote The option came with 7.55.0, so the one older version taken, 7.54, does not know it.
  */
-static int offer_given_credentials_alone(const curl_api *api, curl_handle *curl) {
-    int code = api->easy_setopt(curl, CURLOPT_SOCKS5_AUTH, (long)CURLAUTH_BASIC);
-    return code == CURLE_OK || code == CURLE_UNKNOWN_OPTION;
+static int withhold_own_sign_in(const curl_api *api, curl_handle *curl, const hop_proxy *proxy) {
+    return proxy->way != PROXY_NAMED || strncmp(proxy->scheme, "socks5", strlen("socks5")) != 0 ||
+           api->easy_setopt(curl, CURLOPT_SOCKS5_AUTH, (long)CURLAUTH_BASIC) == CURLE_OK;
+}
+
+static void refuse_own_sign_in(const transfer *state, const hop_proxy *proxy) {
+    download_refuse(state->answer,
+                    "upgrade libcurl to 7.55 or later, or set the variable to a proxy that is not socks5",
+                    "%s names a %s proxy, which this libcurl would offer your own sign-in, so %s was not sent",
+                    proxy->variable, proxy->scheme, state->shown_url);
 }
 
 /**
@@ -439,7 +446,7 @@ static int configure_proxy(const curl_api *api, curl_handle *curl, const hop_pro
     snprintf(url, sizeof url, "%s://%s:%u", proxy->scheme, proxy->host, proxy->port);
     int set = api->easy_setopt(curl, CURLOPT_PROXY, url) == CURLE_OK &&
               api->easy_setopt(curl, CURLOPT_HTTPPROXYTUNNEL, 1L) == CURLE_OK &&
-              api->easy_setopt(curl, CURLOPT_NOPROXY, "") == CURLE_OK && offer_given_credentials_alone(api, curl);
+              api->easy_setopt(curl, CURLOPT_NOPROXY, "") == CURLE_OK;
     if (set && proxy->user != NULL) {
         set = api->easy_setopt(curl, CURLOPT_PROXYUSERNAME, proxy->user) == CURLE_OK &&
               api->easy_setopt(curl, CURLOPT_PROXYPASSWORD, proxy->password) == CURLE_OK &&
@@ -518,7 +525,7 @@ static int configure(const curl_api *api, curl_handle *curl, hop *current, curl_
            api->easy_setopt(curl, CURLOPT_PROTOCOLS, protocols) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, protocols) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L) == CURLE_OK &&
-           (transfer_follows_redirects(current->state) || configure_write(api, curl, request)) &&
+           (download_request_is_get(request) || configure_write(api, curl, request)) &&
            api->easy_setopt(curl, CURLOPT_HEADEROPT, (long)CURLHEADER_SEPARATE) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L) == CURLE_OK &&
            configure_proxy(api, curl, current->proxy) && configure_direct(api, curl, current) &&
@@ -620,6 +627,8 @@ static hop_outcome perform_hop_through(const curl_api *api, hop *current, unsign
     curl_slist *headers = request_headers(api, current, &built);
     if (!built) {
         download_out_of_memory(current->state->answer);
+    } else if (!withhold_own_sign_in(api, curl, current->proxy)) {
+        refuse_own_sign_in(current->state, current->proxy);
     } else if (!configure(api, curl, current, headers, error_buffer, started)) {
         download_refuse(current->state->answer, OLD_LIBCURL_FIX, "libcurl refused the options for %s",
                         current->state->shown_url);
@@ -660,7 +669,7 @@ static void take_hops(const curl_api *api, transfer *state) {
     char *current_url = NULL;
     for (int hop_index = 0; hop_index <= DOWNLOAD_MAXIMUM_REDIRECTS; hop_index++) {
         const char *url = current_url != NULL ? current_url : state->request.url;
-        hop current = {api, state, url, download_same_origin(state->request.url, url), NULL, 0, 0, 0};
+        hop current = {api, state, url, download_same_origin(state->request.url, url), NULL, 0, 0, 0, 0};
         char *next = NULL;
         hop_outcome outcome = perform_hop(api, &current, started, &next);
         int follows = outcome == HOP_REDIRECTED && download_may_follow(&state->request, url, next);

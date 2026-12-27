@@ -1,5 +1,6 @@
 #include "request.h"
 #include "address.h"
+#include "headers.h"
 #include "hooks.h"
 #include "text.h"
 #include "transfer.h"
@@ -28,6 +29,10 @@ const char *download_request_method(const download_request *request) {
     return request->method != NULL ? request->method : "GET";
 }
 
+int download_request_is_get(const download_request *request) {
+    return strcmp(download_request_method(request), "GET") == 0;
+}
+
 int download_request_is_head(const download_request *request) {
     return strcmp(download_request_method(request), "HEAD") == 0;
 }
@@ -49,20 +54,8 @@ static int is_one_line(const char *text) {
     return text == NULL || strpbrk(text, "\r\n") == NULL;
 }
 
-static int is_name_byte(char character) {
-    return character > ' ' && character != ':' && character != 0x7f;
-}
-
-static int is_header_name(const char *name, size_t length) {
-    if (length == 0) {
-        return 0;
-    }
-    for (size_t index = 0; index < length; index++) {
-        if (!is_name_byte(name[index])) {
-            return 0;
-        }
-    }
-    return 1;
+static int is_header_value(const char *value) {
+    return value == NULL || download_header_value_is_allowed(value, strlen(value));
 }
 
 static int names_one_of(const char *name, size_t length, const char *const *forbidden) {
@@ -74,12 +67,13 @@ static int names_one_of(const char *name, size_t length, const char *const *forb
     return 0;
 }
 
-/** Whole `Name: value` lines on one line each, none naming a header in forbidden. */
+/** Whole `Name: value` lines HTTP allows, none naming a header in forbidden. */
 static int are_header_lines(const char *const *lines, const char *const *forbidden) {
     for (size_t index = 0; lines != NULL && lines[index] != NULL; index++) {
         const char *colon = strchr(lines[index], ':');
         size_t name_length = colon == NULL ? 0 : (size_t)(colon - lines[index]);
-        if (!is_one_line(lines[index]) || !is_header_name(lines[index], name_length) ||
+        if (colon == NULL ||
+            !download_header_is_allowed(lines[index], name_length, colon + 1, strlen(colon + 1)) ||
             names_one_of(lines[index], name_length, forbidden)) {
             return 0;
         }
@@ -89,7 +83,7 @@ static int are_header_lines(const char *const *lines, const char *const *forbidd
 
 static int are_header_names(const char *const *names) {
     for (size_t index = 0; names != NULL && names[index] != NULL; index++) {
-        if (!is_header_name(names[index], strlen(names[index]))) {
+        if (!download_header_name_is_allowed(names[index], strlen(names[index]))) {
             return 0;
         }
     }
@@ -111,11 +105,38 @@ static int is_usable_body(const download_request *request) {
 static int are_headers(const download_request *request) {
     static const char *const shared_forbidden[] = {"authorization", "proxy-authorization", "cookie", NULL};
     static const char *const secret_forbidden[] = {"proxy-authorization", NULL};
-    return is_one_line(request->content_type) && is_one_line(request->authorization) && is_one_line(request->etag) &&
-           is_one_line(request->last_modified) && is_one_line(request->proxy_user) &&
+    return is_header_value(request->content_type) && is_header_value(request->authorization) &&
+           is_header_value(request->etag) && is_header_value(request->last_modified) &&
+           is_one_line(request->proxy_user) &&
            is_one_line(request->proxy_password) && are_header_lines(request->header_lines, shared_forbidden) &&
            are_header_lines(request->secret_header_lines, secret_forbidden) &&
            are_header_names(request->response_header_names);
+}
+
+/** The header among lines that tells where the body ends, NULL for none. */
+static const char *framing_header(const char *const *lines) {
+    static const char *const framing[] = {"Content-Length", "Transfer-Encoding"};
+    for (size_t index = 0; lines != NULL && lines[index] != NULL; index++) {
+        size_t name_length = strcspn(lines[index], ":");
+        for (size_t at = 0; at < sizeof framing / sizeof framing[0]; at++) {
+            if (download_equal_ignoring_case(lines[index], name_length, framing[at])) {
+                return framing[at];
+            }
+        }
+    }
+    return NULL;
+}
+
+/** @implNote Beside the length the library sends, a second one is read differently by a proxy and the server behind. */
+static int refuse_framing(const download_request *request, const char *shown_url, download_answer *answer) {
+    const char *shared = framing_header(request->header_lines);
+    const char *name = shared != NULL ? shared : framing_header(request->secret_header_lines);
+    if (name == NULL) {
+        return 0;
+    }
+    download_refuse(answer, "leave the header out: the library sends the length of the body it is given",
+                    "the request for %s carries a %s of its own", shown_url, name);
+    return 1;
 }
 
 int download_split_proxy(const char *proxy, char *host, size_t host_capacity, unsigned *port) {
@@ -197,10 +218,13 @@ int download_request_is_usable(const download_request *request, const char *show
         refuse_url(request, shown_url, answer);
         return 0;
     }
+    if (refuse_framing(request, shown_url, answer)) {
+        return 0;
+    }
     if (!is_usable_body(request) || !are_headers(request)) {
         download_refuse(answer,
-                        "name the method in capital letters, give a write its body, every header on one line, and "
-                        "a credential in authorization or secret_header_lines",
+                        "name the method in capital letters, give a write its body, every header a name and a value "
+                        "HTTP allows, and a credential in authorization or secret_header_lines",
                         "the request for %s has an unusable method, body or header", shown_url);
         return 0;
     }

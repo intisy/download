@@ -27,13 +27,17 @@ and an optional hop check for redirects. Before anything is sent the library ref
   international name is given as punycode; and `2130706433`, `0x7f000001`, `0177.0.0.1` and `127.1`, which resolvers
   read as 127.0.0.1, are refused;
 - a method that is not 1 to 16 capital letters, a GET carrying a body, a write missing its bytes;
-- any header value or line, Authorization, content type or proxy credential holding a line break, and a header line
-  with no name;
+- a header line, a header name asked for, Authorization, content type or validator that breaks the rule an answer's
+  headers are held to ([below](#every-response-header)), and a proxy credential holding a line break;
+- `Content-Length` or `Transfer-Encoding` in a caller's line, whatever its case, by its name: the library sends the
+  length of the body it is given, and a second one is read differently by a proxy and the server behind it. Whoever
+  hands a client's headers on leaves them out;
 - `Authorization`, `Proxy-Authorization` or `Cookie` in `header_lines`, whatever their case;
 - a request with neither an overall nor an idle deadline, since it could wait for ever, and any deadline past INT_MAX.
 
 TLS is always verified against the system's trust store, with no option to turn it off. A non-GET is never redirected:
-its 3xx answers as STATUS, so a body is never sent somewhere the caller did not name. A GET follows at most five
+its 3xx answers as STATUS, so a body is never sent somewhere the caller did not name, and so does a GET's when the
+request sets `redirects_answered`, for a caller that hands the redirect on. Any other GET follows at most five
 redirects, each one a url the request may take and, when the request sets a `hop_check`, one that check allows: it
 is asked with `hop_context` for every redirect target before that hop is contacted, and a 0 from it ends the transfer
 as REFUSED, so a caller that limits where a request may go holds every hop to the same rule. `authorization` and `secret_header_lines` reach only the url's own
@@ -98,13 +102,13 @@ url differently from the transfer that sends it.
   something planted there makes the fetch UNWRITABLE. On POSIX it is created readable by its owner alone (mode 0600),
   and the file is given the mode any file the process creates would have, 0666 less the umask, just before it is put
   in place; on Windows it inherits its folder's access rules. Lifted from `spisor/library`'s `runtime/src/fetch.c`.
-- `download_fetch_streamed` hands the answer to a `download_stream` of three callbacks: `head` once with the final
-  status and the asked headers, `bytes` with each chunk as it arrives and of any final status (so a provider's error
-  body reaches it too), and `end` once with the settled answer before the call returns. Either of the first two
-  answering STOP ends the transfer as STOPPED_BY_SINK. A `download_cancel` token (`cancel.h`) stopped from any thread
-  ends it as CANCELLED; a host binds its own cancellation by calling `download_cancel_stop` from it. A token serves one
-  transfer at a time, and a second transfer naming a token in use is refused. Trailers after a chunked body are not
-  read as headers.
+- `download_fetch_streamed` hands the answer to a `download_stream` of four callbacks: `header` with each header of the
+  final answer (see [below](#every-response-header)), `head` once with the final status and the asked headers, `bytes`
+  with each chunk as it arrives and of any final status (so a provider's error body reaches it too), and `end` once
+  with the settled answer before the call returns. Any of the first three answering STOP ends the transfer as
+  STOPPED_BY_SINK. A `download_cancel` token (`cancel.h`) stopped from any thread ends it as CANCELLED; a host binds
+  its own cancellation by calling `download_cancel_stop` from it. A token serves one transfer at a time, and a second
+  transfer naming a token in use is refused. Trailers after a chunked body are not read as headers.
 
 Every answer carries `bytes` and `sha256` of the body taken, and the final answer's `etag` and `last_modified`.
 
@@ -124,6 +128,29 @@ declared length and doubles from there as bytes arrive, so a server that declare
 `response_header_names` lists the headers the caller wants; `answer->header_values` holds each one's value in the
 order asked, or NULL for one not sent, and the stream's `head` hears the same array. The library knows no header a
 caller cares about: naula's rate-limit headers, `Retry-After` and a provider's quota headers are each a caller's list.
+
+## Every response header
+
+A stream's `header` hears every header of the final answer before `head`, for a caller that hands an answer on whole. A
+name sent more than once is heard once for each, in the order sent. The order of different names is not kept, since
+WinHTTP sorts them, nor is the case of a name. A value is the bytes the server sent, in whatever encoding, without the
+blanks around it. A 1xx, a followed redirect and a trailer are not heard.
+
+**Some headers belong to the connection the library had and are not handed on to another**: `Connection` and every
+header it names, `Keep-Alive`, `Transfer-Encoding`, `Trailer`, `Upgrade` and every `Proxy-*`. They are heard, and
+leaving them out is the caller's, which knows where it hands the answer. `Content-Encoding` is handed on: the body is
+given as it came, never decoded.
+
+**An answer with a header HTTP does not allow is REFUSED**, whoever takes it and before any of it is heard: a name that
+is empty or holds anything but letters, digits and ``!#$%&'*+-.^_`|~``, a control character other than a tab in a value,
+and a line that is no header. Handed on, such a header would say something else to whoever reads it next. A blank before
+the colon is refused on libcurl and removed by WinHTTP before the library sees it.
+
+**A folded header is joined**: a line that begins with a blank or a tab belongs to the value before it (RFC 9112 5.2),
+with one blank between them, or with more where WinHTTP joined them. One that follows no header is refused.
+
+**An answer's headers may take 64 KiB** (`DOWNLOAD_HEAD_LIMIT`), whoever takes the answer: a longer head is REFUSED
+before any of it is heard. Both stacks accept more or less by their version, so the library holds one limit itself.
 
 ## Proxies
 

@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "allocation_failure.h"
 #include "check.h"
 #include "download/fetch.h"
 #include "environment_support.h"
@@ -102,6 +103,9 @@ static const proxy_case cases[] = {
 #if defined(_WIN32)
     {"a proxy WinHTTP cannot speak to", {{"ALL_PROXY", "socks5h://user:" SECRET "@127.0.0.1:PORT"}}, TARGET,
      REFUSED_UNSENT, "ALL_PROXY"},
+    {"a proxy WinHTTP cannot speak to, whose password is no UTF-8",
+     {{"ALL_PROXY", "socks5://user:" SECRET "%E9@127.0.0.1:PORT"}}, TARGET, REFUSED_UNSENT,
+     "ALL_PROXY names a socks5 proxy"},
     {"a proxy behind TLS", {{"HTTPS_PROXY", "https://127.0.0.1:PORT"}}, TARGET, REFUSED_UNSENT, "HTTPS_PROXY"},
     {"a password that is no UTF-8", {{"HTTPS_PROXY", "http://user:" SECRET "%E9@127.0.0.1:PORT"}}, TARGET,
      REFUSED_UNSENT, "HTTPS_PROXY"},
@@ -249,6 +253,38 @@ static void a_socks_proxy_is_offered_no_sign_in_but_the_one_given(void) {
     expect_socks_greeting("socks5h://user:" SECRET "@127.0.0.1:PORT", "\5\2\0\2", 4);
     expect_socks_greeting("socks5h://127.0.0.1:PORT", "\5\1\0", 3);
 }
+
+static download_answer fetch_with_libcurl_7_54(const char *proxy) {
+    set_variable("DOWNLOAD_FAKE_CURL_VERSION", "7.54.0");
+    set_variable("ALL_PROXY", proxy);
+    download_curl_use_library(DOWNLOAD_FAKE_CURL);
+    download_request request = limited_request_for(TARGET, NOT_TIMED_MILLISECONDS, 16);
+    download_answer answer = empty_answer();
+    download_fetch_into_memory(&request, &answer);
+    download_curl_use_library(NULL);
+    set_variable("DOWNLOAD_FAKE_CURL_VERSION", NULL);
+    clear_proxy_environment();
+    return answer;
+}
+
+/** libcurl 7.54 offers a SOCKS5 proxy the user's own sign-in and has no option to keep it from that. */
+static void a_libcurl_that_offers_the_users_sign_in_reaches_no_socks5_proxy(void) {
+    static const char *const refused[] = {"socks5://user:" SECRET "@proxy.invalid", "socks5h://proxy.invalid"};
+    static const char *const taken[] = {"http://proxy.invalid:80", "https://proxy.invalid", "socks4://proxy.invalid",
+                                        "socks4a://proxy.invalid"};
+    for (size_t index = 0; index < sizeof refused / sizeof refused[0]; index++) {
+        download_answer answer = fetch_with_libcurl_7_54(refused[index]);
+        CHECK(answer.outcome == DOWNLOAD_REFUSED && strstr(answer.detail, "ALL_PROXY") != NULL);
+        CHECK(strstr(answer.detail, "was not sent") != NULL && !tells_a_secret(&answer));
+        CHECK(answer.fix != NULL && strstr(answer.fix, "upgrade libcurl to 7.55") != NULL);
+        download_answer_release(&answer);
+    }
+    for (size_t index = 0; index < sizeof taken / sizeof taken[0]; index++) {
+        download_answer answer = fetch_with_libcurl_7_54(taken[index]);
+        CHECK(answer.outcome == DOWNLOAD_RECEIVED);
+        download_answer_release(&answer);
+    }
+}
 #endif
 
 /** Fetches TARGET through a proxy that wants credentials, HTTPS_PROXY naming it as `value` does. */
@@ -301,6 +337,36 @@ static void a_proxy_that_names_no_port_has_the_one_libcurl_takes(void) {
     expect_port("socks5://proxy.invalid", 1080);
 #endif
 }
+
+#if defined(_WIN32)
+static void expect_the_requests_credentials_refused(const char *user, const char *password) {
+    http_fixture *proxy = http_fixture_start_proxy(HTTP_PROXY_REFUSES, NULL);
+    char url[64];
+    snprintf(url, sizeof url, "http://127.0.0.1:%u", (unsigned)http_fixture_port(proxy));
+    download_request request = limited_request_for(TARGET, NOT_TIMED_MILLISECONDS, 16);
+    request.proxy = url;
+    request.proxy_user = user;
+    request.proxy_password = password;
+    download_answer answer = empty_answer();
+    download_fetch_into_memory(&request, &answer);
+    if (answer.outcome != DOWNLOAD_REFUSED || strstr(answer.detail, "not UTF-8") == NULL ||
+        strstr(answer.detail, "was not sent") == NULL || tells_a_secret(&answer) || answer.fix == NULL ||
+        strstr(answer.fix, "proxy_password") == NULL) {
+        fprintf(stderr, "a request's credentials that are no UTF-8: outcome %d: %s\n", (int)answer.outcome,
+                answer.detail);
+        check_failures++;
+    }
+    CHECK(http_fixture_connections(proxy) == 0);
+    download_answer_release(&answer);
+    free(http_fixture_stop(proxy));
+    http_fixture_free(proxy);
+}
+
+static void a_requests_credentials_that_are_no_utf_8_are_refused_unsent(void) {
+    expect_the_requests_credentials_refused("user", SECRET "\xE9");
+    expect_the_requests_credentials_refused("us\xE9r", SECRET);
+}
+#endif
 
 static void a_proxy_the_request_names_wins_over_every_variable(void) {
     http_fixture *named = http_fixture_start_proxy(HTTP_PROXY_REFUSES, NULL);
@@ -382,31 +448,37 @@ static void every_hop_is_asked_for_its_own_proxy(void) {
     end_carried_run(&run);
 }
 
+/** Fetches CARRIED_URL with the attempt-th allocation failing, 0 for none; *made is how many it made. */
+static download_outcome fetch_carried_failing_at(uint64_t attempt, uint64_t *made) {
+    download_request request = limited_request_for(CARRIED_URL, NOT_TIMED_MILLISECONDS, 16);
+    download_answer answer = empty_answer();
+    download_watch_for(SECRET);
+    download_fail_allocation_at(attempt);
+    download_fetch_into_memory(&request, &answer);
+    *made = download_allocation_attempts();
+    download_fail_allocation_at(0);
+    download_outcome outcome = answer.outcome;
+    download_answer_release(&answer);
+    CHECK(download_released_with_text() == 0);
+    download_watch_for(NULL);
+    return outcome;
+}
+
 /** Never sent past the proxy because memory ran out while it was read, and nothing of the password left behind. */
 static void running_out_of_memory_is_said_and_leaves_no_password(void) {
     carried_run run;
-    uint64_t attempt = 0;
-    download_outcome outcome = DOWNLOAD_OUT_OF_MEMORY;
+    uint64_t clean_run;
+    uint64_t made;
+    int is_over = 0;
     start_carried_run(&run);
     set_variable("NO_PROXY", "other.invalid");
     download_allow_plain_http(1);
-    while (outcome == DOWNLOAD_OUT_OF_MEMORY && attempt < ATTEMPT_LIMIT) {
-        download_request request = limited_request_for(CARRIED_URL, NOT_TIMED_MILLISECONDS, 16);
-        download_answer answer = empty_answer();
-        download_watch_for(SECRET);
-        download_fail_allocation_at(++attempt);
-        download_fetch_into_memory(&request, &answer);
-        download_fail_allocation_at(0);
-        outcome = answer.outcome;
-        if (outcome != DOWNLOAD_OUT_OF_MEMORY && outcome != DOWNLOAD_RECEIVED) {
-            fprintf(stderr, "allocation %llu failing: outcome %d status %ld: %s\n", (unsigned long long)attempt,
-                    (int)outcome, answer.status, answer.detail);
-        }
-        download_answer_release(&answer);
-        CHECK(download_released_with_text() == 0);
-        download_watch_for(NULL);
+    CHECK(fetch_carried_failing_at(0, &clean_run) == DOWNLOAD_RECEIVED);
+    for (uint64_t attempt = 1; !is_over && attempt <= ATTEMPT_LIMIT; attempt++) {
+        download_outcome outcome = fetch_carried_failing_at(attempt, &made);
+        is_over = ends_failure_loop("a fetch through a variable's proxy", attempt, clean_run, made, outcome);
     }
-    CHECK(outcome == DOWNLOAD_RECEIVED && attempt > 1);
+    CHECK(is_over);
     download_allow_plain_http(0);
     end_carried_run(&run);
 }
@@ -417,10 +489,14 @@ int main(void) {
     }
 #if !defined(_WIN32)
     a_socks_proxy_is_offered_no_sign_in_but_the_one_given();
+    a_libcurl_that_offers_the_users_sign_in_reaches_no_socks5_proxy();
 #endif
     a_proxy_that_refuses_the_credentials_says_so_and_what_to_do();
     a_proxy_that_names_no_port_has_the_one_libcurl_takes();
     a_proxy_the_request_names_wins_over_every_variable();
+#if defined(_WIN32)
+    a_requests_credentials_that_are_no_utf_8_are_refused_unsent();
+#endif
     every_hop_is_asked_for_its_own_proxy();
     running_out_of_memory_is_said_and_leaves_no_password();
     return check_summary("environment_proxy_test");

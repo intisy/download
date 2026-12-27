@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "allocation_failure.h"
 #include "check.h"
 #include "download/fetch.h"
 #include "download/file.h"
@@ -36,7 +37,8 @@ typedef enum way {
     WAY_FILE,
     WAY_STORE,
     WAY_STREAM,
-    WAY_STOPPED_STREAM
+    WAY_STOPPED_STREAM,
+    WAY_STOPPED_AT_HEADER
 } way;
 
 /** One fetch of `path`; of `request` only what it sends is read. */
@@ -82,6 +84,10 @@ static const overwrite_case cases[] = {
     {"a body of another hash", WAY_STORE, "/body", DOWNLOAD_HASH_MISMATCH, {0}},
     {"a header asked for", WAY_MEMORY, "/asked", DOWNLOAD_RECEIVED, {.response_header_names = asked_names}},
     {"a header nobody asked for", WAY_MEMORY, "/unasked", DOWNLOAD_RECEIVED, {0}},
+    {"a header heard", WAY_STREAM, "/unasked", DOWNLOAD_RECEIVED, {0}},
+    {"a header that stops the stream", WAY_STOPPED_AT_HEADER, "/unasked", DOWNLOAD_STOPPED_BY_SINK, {0}},
+    {"a header of a redirect", WAY_STREAM, "/start", DOWNLOAD_RECEIVED, {0}},
+    {"a redirect that is answered", WAY_STREAM, "/start", DOWNLOAD_STATUS, {.redirects_answered = 1}},
     {"the validators", WAY_MEMORY, "/validated", DOWNLOAD_RECEIVED, {0}},
     {"a redirect", WAY_MEMORY, "/start", DOWNLOAD_RECEIVED, {0}},
     {"a redirect that is refused", WAY_MEMORY, "/forbidden", DOWNLOAD_REFUSED, {0}},
@@ -108,6 +114,20 @@ static download_verdict stop_at_once(void *context, const uint8_t *bytes, size_t
     return DOWNLOAD_STOP;
 }
 
+static download_verdict take_header(void *context, const char *name, const char *value) {
+    (void)context;
+    (void)name;
+    (void)value;
+    return DOWNLOAD_CONTINUE;
+}
+
+static download_verdict stop_at_header(void *context, const char *name, const char *value) {
+    (void)context;
+    (void)name;
+    (void)value;
+    return DOWNLOAD_STOP;
+}
+
 static void fetch_by(way chosen, const download_request *request, download_answer *answer) {
     char place[1200];
     snprintf(place, sizeof place, "%s/%d", folder, (int)chosen);
@@ -120,7 +140,8 @@ static void fetch_by(way chosen, const download_request *request, download_answe
         download_store_fetch(place, request, OTHER_HASH, 1000, answer, &path);
         download_release(path);
     } else {
-        download_stream stream = {sizeof stream, NULL, NULL, chosen == WAY_STREAM ? take_all : stop_at_once, NULL};
+        download_stream stream = {sizeof stream, NULL, NULL, chosen == WAY_STREAM ? take_all : stop_at_once, NULL,
+                                  chosen == WAY_STOPPED_AT_HEADER ? stop_at_header : take_header};
         download_fetch_streamed(request, &stream, answer);
     }
 }
@@ -169,27 +190,37 @@ static void an_answer_changed_by_its_caller_leaves_nothing(unsigned short port) 
     expect_nothing_left("an answer its caller changed", 0);
 }
 
+/** Fetches with the attempt-th allocation failing, 0 for none; *made is how many it made. */
+static download_outcome fetch_failing_at(const download_request *request, uint64_t attempt, uint64_t *made) {
+    download_answer answer = empty_answer();
+    download_watch_for(SECRET);
+    download_fail_allocation_at(attempt);
+    download_fetch_into_memory(request, &answer);
+    *made = download_allocation_attempts();
+    download_fail_allocation_at(0);
+    download_outcome outcome = answer.outcome;
+    download_answer_release(&answer);
+    expect_nothing_left("running out of memory", attempt);
+    return outcome;
+}
+
 static void running_out_of_memory_leaves_nothing(unsigned short port) {
     char url[200];
-    uint64_t attempt = 0;
-    download_outcome outcome = DOWNLOAD_OUT_OF_MEMORY;
     url_of(url, sizeof url, "127.0.0.1", port, "/start");
     download_request request = limited_request_for(url, 10000, LIMIT);
     request.authorization = "token " SECRET;
     request.header_lines = secret_lines;
     request.secret_header_lines = secret_lines;
     request.response_header_names = asked_names;
-    while (outcome == DOWNLOAD_OUT_OF_MEMORY && attempt < ATTEMPT_LIMIT) {
-        download_answer answer = empty_answer();
-        download_watch_for(SECRET);
-        download_fail_allocation_at(++attempt);
-        download_fetch_into_memory(&request, &answer);
-        download_fail_allocation_at(0);
-        outcome = answer.outcome;
-        download_answer_release(&answer);
-        expect_nothing_left("running out of memory", attempt);
+    uint64_t clean_run;
+    uint64_t made;
+    CHECK(fetch_failing_at(&request, 0, &clean_run) == DOWNLOAD_RECEIVED);
+    int is_over = 0;
+    for (uint64_t attempt = 1; !is_over && attempt <= ATTEMPT_LIMIT; attempt++) {
+        download_outcome outcome = fetch_failing_at(&request, attempt, &made);
+        is_over = ends_failure_loop("a redirected fetch", attempt, clean_run, made, outcome);
     }
-    CHECK(outcome == DOWNLOAD_RECEIVED && attempt > 1);
+    CHECK(is_over);
 }
 
 static void the_proxy_credentials_leave_nothing(unsigned short port) {

@@ -313,8 +313,29 @@ static int head_of(const http_route *route, char *text, size_t capacity) {
     return length + snprintf(text + length, capacity - (size_t)length, "\r\n");
 }
 
+static void answer_with(http_fixture *fixture, fixture_socket connection, const http_route *route, const char *text,
+                        size_t length, int head_alone) {
+    if (head_alone) {
+        send_all(connection, text, length);
+        return;
+    }
+    if (route->declared_length == HTTP_ROUTE_DRIP) {
+        drip(fixture, connection, text, length, route->stall_milliseconds);
+        drip(fixture, connection, route->body == NULL ? "" : route->body, route->body_length,
+             route->stall_milliseconds);
+        return;
+    }
+    if (!send_all(connection, text, length)) {
+        return;
+    }
+    if (route->declared_length == HTTP_ROUTE_CHUNKED) {
+        send_parts(fixture, connection, route);
+        return;
+    }
+    send_all(connection, route->body == NULL ? "" : route->body, route->body_length);
+}
+
 static void answer_route(http_fixture *fixture, fixture_socket connection, const http_route *route, const char *head) {
-    char text[4096];
     if (header_equals(head, "If-None-Match", route->etag) ||
         header_equals(head, "If-Modified-Since", route->last_modified)) {
         answer_text(connection, "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n");
@@ -325,25 +346,16 @@ static void answer_route(http_fixture *fixture, fixture_socket connection, const
         !pause_while_connected(fixture, connection, route->stall_milliseconds)) {
         return;
     }
-    head_of(route, text, sizeof text);
-    if (strncmp(head, "HEAD ", 5) == 0) {
-        send_all(connection, text, strlen(text));
-        return;
+    size_t capacity = 1000 + (route->extra_headers == NULL ? 0 : strlen(route->extra_headers));
+    char *text = malloc(capacity);
+    if (text != NULL) {
+        size_t length = (size_t)head_of(route, text, capacity);
+        for (char *zero = strchr(text, HTTP_ROUTE_NUL); zero != NULL; zero = strchr(zero + 1, HTTP_ROUTE_NUL)) {
+            *zero = 0;
+        }
+        answer_with(fixture, connection, route, text, length, strncmp(head, "HEAD ", 5) == 0);
     }
-    if (route->declared_length == HTTP_ROUTE_DRIP) {
-        drip(fixture, connection, text, strlen(text), route->stall_milliseconds);
-        drip(fixture, connection, route->body == NULL ? "" : route->body, route->body_length,
-             route->stall_milliseconds);
-        return;
-    }
-    if (!send_all(connection, text, strlen(text))) {
-        return;
-    }
-    if (route->declared_length == HTTP_ROUTE_CHUNKED) {
-        send_parts(fixture, connection, route);
-        return;
-    }
-    send_all(connection, route->body == NULL ? "" : route->body, route->body_length);
+    free(text);
 }
 
 /** Records whatever the client sends into a tunnel until it stops sending or closes. */

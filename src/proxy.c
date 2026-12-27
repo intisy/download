@@ -245,18 +245,24 @@ static int read_value(hop_proxy *proxy) {
     return read_place(place, scheme->port, proxy);
 }
 
+/** Whether the stack can send the user and the password; 0 with the answer settled when it cannot. */
+static int takes_credentials(const transfer *state, const hop_proxy *proxy) {
+    if (download_transport_takes_credential(proxy->user) && download_transport_takes_credential(proxy->password)) {
+        return 1;
+    }
+    const char *fix = proxy->variable == NULL
+                          ? "give proxy_user and proxy_password as UTF-8"
+                          : "set the variable to http://user:password@host:port with every character past ASCII "
+                            "written as its UTF-8 bytes, such as %C3%A9, or to http://host:port";
+    download_refuse(state->answer, fix, "%s holds a user or a password that is not UTF-8, so %s was not sent",
+                    proxy->variable == NULL ? "the request's proxy" : proxy->variable, state->shown_url);
+    return 0;
+}
+
 static int take_variable(const transfer *state, hop_proxy *proxy) {
     if (!read_value(proxy)) {
         download_refuse(state->answer, VALUE_FIX, "%s holds no proxy's address that can be read, so %s was not sent",
                         proxy->variable, state->shown_url);
-        return 0;
-    }
-    if (!download_transport_takes_credential(proxy->user) || !download_transport_takes_credential(proxy->password)) {
-        download_refuse(state->answer,
-                        "set the variable to http://user:password@host:port with every character past ASCII written as "
-                        "its UTF-8 bytes, such as %C3%A9, or to http://host:port",
-                        "%s holds a user or a password that is not UTF-8, so %s was not sent", proxy->variable,
-                        state->shown_url);
         return 0;
     }
     if (!download_transport_takes_proxy(proxy->scheme)) {
@@ -265,7 +271,7 @@ static int take_variable(const transfer *state, hop_proxy *proxy) {
                         proxy->variable, proxy->scheme, state->shown_url);
         return 0;
     }
-    return 1;
+    return takes_credentials(state, proxy);
 }
 
 static int choose_by_environment(const transfer *state, const char *url, hop_proxy *proxy) {
@@ -299,7 +305,8 @@ int download_choose_proxy(const transfer *state, const char *url, hop_proxy *pro
         proxy->scheme = schemes[0].name;
         proxy->user = request->proxy_user;
         proxy->password = request->proxy_password;
-        return download_split_proxy(request->proxy, proxy->host, sizeof proxy->host, &proxy->port);
+        return download_split_proxy(request->proxy, proxy->host, sizeof proxy->host, &proxy->port) &&
+               takes_credentials(state, proxy);
     }
     if (download_goes_direct(url) || download_is_loopback_url(url)) {
         proxy->way = PROXY_NONE;

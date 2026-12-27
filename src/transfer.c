@@ -128,23 +128,13 @@ void transfer_begin_response(transfer *state, long status) {
     download_release(answer->last_modified);
     answer->etag = NULL;
     answer->last_modified = NULL;
+    download_headers_release(&state->headers);
+    download_header_line_release(&state->held);
+    state->head_size = 0;
 }
 
 static int names(const char *name, size_t length, const char *wanted) {
     return download_equal_ignoring_case(name, length, wanted);
-}
-
-/** The value without the blanks and line ends around it. */
-static const char *trimmed(const char *value, size_t *length) {
-    while (*length > 0 && (value[0] == ' ' || value[0] == '\t')) {
-        value++;
-        (*length)--;
-    }
-    while (*length > 0 && (value[*length - 1] == ' ' || value[*length - 1] == '\t' || value[*length - 1] == '\r' ||
-                           value[*length - 1] == '\n')) {
-        (*length)--;
-    }
-    return value;
 }
 
 /** Keeps the first value a response sends for a slot, as WinHTTP answers a name with its first. */
@@ -156,30 +146,30 @@ static int keep_first(char **slot, const char *value, size_t length) {
     return *slot != NULL;
 }
 
-static int parse_declared(transfer *state, const char *value, size_t length) {
-    int digits = length > 0 && length < 20 && strspn(value, "0123456789") >= length;
-    if (digits) {
-        uint64_t number = 0;
-        for (size_t index = 0; index < length; index++) {
-            number = number * 10 + (uint64_t)(value[index] - '0');
-        }
+static void parse_declared(transfer *state, const char *value, size_t length) {
+    int is_number = length > 0 && length < 20;
+    uint64_t number = 0;
+    for (size_t index = 0; is_number && index < length; index++) {
+        is_number = value[index] >= '0' && value[index] <= '9';
+        number = number * 10 + (uint64_t)(value[index] - '0');
+    }
+    if (is_number) {
         state->declared = number;
     }
-    state->declared_known = digits;
-    return 1;
+    state->declared_known = is_number;
 }
 
-int transfer_keep_header(transfer *state, const char *name, size_t name_length, const char *value,
-                         size_t value_length) {
+/** Keeps the header wherever the answer has a place for it; 0 when memory ran out. */
+static int keep_by_name(transfer *state, const char *name, size_t name_length, const char *value,
+                        size_t value_length) {
     download_answer *answer = state->answer;
-    value = trimmed(value, &value_length);
     int kept = 1;
     if (names(name, name_length, "etag")) {
         kept = keep_first(&answer->etag, value, value_length);
     } else if (names(name, name_length, "last-modified")) {
         kept = keep_first(&answer->last_modified, value, value_length);
     } else if (names(name, name_length, "content-length")) {
-        kept = parse_declared(state, value, value_length);
+        parse_declared(state, value, value_length);
     }
     for (size_t index = 0; kept && index < state->name_count; index++) {
         if (names(name, name_length, state->request.response_header_names[index])) {
@@ -189,8 +179,62 @@ int transfer_keep_header(transfer *state, const char *name, size_t name_length, 
     return kept;
 }
 
+/** Keeps the header the line holds, or sets the stop. */
+static void keep_header_line(transfer *state, const char *line, size_t length) {
+    const char *colon = memchr(line, ':', length);
+    size_t name_length = colon == NULL ? 0 : (size_t)(colon - line);
+    size_t value_length = colon == NULL ? 0 : length - name_length - 1;
+    const char *value = download_trim_header_value(colon == NULL ? line : colon + 1, &value_length);
+    if (!download_header_is_allowed(line, name_length, value, value_length)) {
+        state->stop = STOP_HEADER_NOT_ALLOWED;
+    } else if (!keep_by_name(state, line, name_length, value, value_length) ||
+               (state->consumer.header != NULL &&
+                !download_headers_append(&state->headers, line, name_length, value, value_length))) {
+        state->stop = STOP_OUT_OF_MEMORY;
+    }
+}
+
+int transfer_end_header_lines(transfer *state) {
+    if (state->held.length > 0) {
+        keep_header_line(state, state->held.text, state->held.length);
+    }
+    download_header_line_release(&state->held);
+    return state->stop == STOP_NONE;
+}
+
+static void join_to_held_line(transfer *state, const char *rest, size_t length) {
+    if (state->held.length == 0) {
+        state->stop = STOP_HEADER_NOT_ALLOWED;
+    } else if (!download_header_line_continue(&state->held, rest, length)) {
+        state->stop = STOP_OUT_OF_MEMORY;
+    }
+}
+
+static void hold_line(transfer *state, const char *line, size_t length) {
+    if (state->held.length > 0) {
+        keep_header_line(state, state->held.text, state->held.length);
+    }
+    if (state->stop == STOP_NONE && !download_header_line_start(&state->held, line, length)) {
+        state->stop = STOP_OUT_OF_MEMORY;
+    }
+}
+
+int transfer_take_header_line(transfer *state, const char *line, size_t length) {
+    state->head_size += length + strlen("\r\n");
+    if (state->head_size > DOWNLOAD_HEAD_LIMIT) {
+        state->stop = STOP_HEAD_TOO_LARGE;
+    } else if (length == 0) {
+        state->stop = STOP_HEADER_NOT_ALLOWED;
+    } else if (line[0] == ' ' || line[0] == '\t') {
+        join_to_held_line(state, line, length);
+    } else {
+        hold_line(state, line, length);
+    }
+    return state->stop == STOP_NONE;
+}
+
 int transfer_follows_redirects(const transfer *state) {
-    return strcmp(download_request_method(&state->request), "GET") == 0;
+    return download_request_is_get(&state->request) && !state->request.redirects_answered;
 }
 
 static int is_success(long status) {
@@ -201,17 +245,29 @@ static int passes_limit(const transfer *state, uint64_t total) {
     return state->request.limited && total > state->request.byte_limit;
 }
 
+/** Hands every header to the consumer and drops them, since the body may take an hour. */
+static transfer_stop tell_headers(transfer *state) {
+    transfer_stop heard = STOP_NONE;
+    for (const kept_header *header = state->headers.first; header != NULL && heard == STOP_NONE;
+         header = header->next) {
+        heard = state->consumer.header(state->consumer.context, header->name, header->value);
+    }
+    download_headers_release(&state->headers);
+    return heard;
+}
+
 static transfer_stop judge_head(transfer *state) {
     int wants_body = state->status != 304 && !download_request_is_head(&state->request) &&
                      (is_success(state->status) || state->consumer.takes_every_status);
     if (wants_body && state->declared_known && passes_limit(state, state->declared)) {
         return STOP_TOO_LARGE;
     }
-    transfer_stop heard = state->consumer.head == NULL
-                              ? STOP_NONE
-                              : state->consumer.head(state->consumer.context, state->status,
-                                                     (const char *const *)state->answer->header_values,
-                                                     state->name_count, state->declared_known, state->declared);
+    transfer_stop heard = tell_headers(state);
+    if (heard == STOP_NONE && state->consumer.head != NULL) {
+        heard = state->consumer.head(state->consumer.context, state->status,
+                                     (const char *const *)state->answer->header_values, state->name_count,
+                                     state->declared_known, state->declared);
+    }
     if (heard != STOP_NONE) {
         return heard;
     }
@@ -313,6 +369,14 @@ void transfer_settle_stopped(transfer *state) {
     case STOP_TOO_LARGE:
         settle_too_large(state);
         break;
+    case STOP_HEAD_TOO_LARGE:
+        download_refuse(answer, "ask the server's operator to send fewer or shorter headers",
+                        "%s answered with more than %u bytes of headers", state->shown_url, DOWNLOAD_HEAD_LIMIT);
+        break;
+    case STOP_HEADER_NOT_ALLOWED:
+        download_refuse(answer, "ask the server's operator to mend the headers it sends",
+                        "%s answered with a header HTTP does not allow", state->shown_url);
+        break;
     case STOP_UNWRITABLE:
         answer->outcome = DOWNLOAD_UNWRITABLE;
         snprintf(answer->detail, sizeof answer->detail, "the body of %s could not be written", state->shown_url);
@@ -337,6 +401,8 @@ void transfer_settle_stopped(transfer *state) {
 
 void transfer_finish(transfer *state) {
     download_answer *answer = state->answer;
+    download_header_line_release(&state->held);
+    download_headers_release(&state->headers);
     answer->bytes = state->bytes;
     download_sha256_hex(&state->hash, answer->sha256);
     download_overwrite(&state->hash, sizeof state->hash);

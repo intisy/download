@@ -20,6 +20,8 @@ extern "C" {
 
 /** Room for the longest detail whole: two urls as a detail tells them, 1024 bytes each, and what is said of them. */
 #define DOWNLOAD_DETAIL_SIZE 2304
+/** The most an answer's headers may take, each counted as its name, its value and 4 bytes; a longer head is REFUSED. */
+#define DOWNLOAD_HEAD_LIMIT 65536u
 #define DOWNLOAD_NETWORK_FIX "check the network, then try again"
 #define DOWNLOAD_PUBLISHED_FIX "check that the server still publishes this url"
 
@@ -28,7 +30,8 @@ extern "C" {
  * past any proxy the system or the environment names, but for what `user_listed` adds. `method` NULL is GET, otherwise 1 to 16 capital letters; a GET
  * carries no body, and a HEAD answer is taken without one. `body` with `body_length` and `content_type` are what a write sends.
  * `header_lines`, NULL-terminated whole `Name: value` lines, are sent on every hop, so they may not carry
- * Authorization, Proxy-Authorization or Cookie. `authorization` is the whole value of an Authorization header.
+ * Authorization, Proxy-Authorization or Cookie. No line may carry Content-Length or Transfer-Encoding, which the
+ * library sends itself. `authorization` is the whole value of an Authorization header.
  * `etag` and `last_modified` are validators a previous answer carried. `deadline_milliseconds` bounds the whole
  * transfer, `idle_milliseconds` the wait for any next byte, and `connect_milliseconds` the connection (0 is 15
  * seconds, never past the deadline); 0 sets none for the first two, at least one of them must be set, and none may
@@ -45,7 +48,9 @@ extern "C" {
  * every url this request names, or its `hop_check` allows, that is plain http to an address of the private network
  * (download_travels_in_clear in origin.h). Such a url is refused without it, and a redirect to one without a
  * `hop_check` is too, unless it stays at the url's own origin; it is sent straight there, past any proxy, and never
- * through a named one.
+ * through a named one. `redirects_answered`, appended after it, is 1 when a GET's redirect is to be the final answer,
+ * as any other method's always is: nothing is followed and `hop_check` is not asked. It is as wide as it is so that no
+ * byte of it stands in the padding an older caller's request ends with.
  *
  * @implNote A request whose method is not GET is never redirected: a 3xx answers STATUS, so a body is never sent to an
  * address the caller did not name. `authorization` and `secret_header_lines` reach only the scheme, host and port the
@@ -84,6 +89,7 @@ typedef struct download_request {
     download_hop_check hop_check;
     void *hop_context;
     int user_listed;
+    uint64_t redirects_answered;
 } download_request;
 
 typedef enum download_outcome {
@@ -160,6 +166,9 @@ typedef enum download_verdict {
  * Where a streamed answer goes. `head` hears the final status and the asked headers' values once, before any byte;
  * `bytes` each chunk in order as it arrives, of any final status; `end` the settled answer, once, whatever ended the
  * transfer, before download_fetch_streamed returns. A callback answering STOP ends the transfer as STOPPED_BY_SINK.
+ * `header`, appended after `end`, hears every header of the final answer before `head`, one call each, the repeats of a
+ * name in the order sent: the name in any case, the value's bytes as sent without the blanks around them. Both live for
+ * the call only. An answer with a header HTTP does not allow is REFUSED and none of it heard, whoever takes it.
  * `size` is the caller's; members appended later are read only when it covers them.
  */
 typedef struct download_stream {
@@ -168,6 +177,7 @@ typedef struct download_stream {
     download_verdict (*head)(void *context, long status, const char *const *header_values, size_t header_count);
     download_verdict (*bytes)(void *context, const uint8_t *bytes, size_t length);
     void (*end)(void *context, const download_answer *answer);
+    download_verdict (*header)(void *context, const char *name, const char *value);
 } download_stream;
 
 /** Streams the answer to `stream` as it arrives, holding no more of it than one chunk. */

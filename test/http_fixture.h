@@ -8,6 +8,7 @@
 #define HTTP_ROUTE_DRIP (-3LL)
 #define HTTP_ROUTE_CHUNKED (-4LL)
 #define HTTP_ROUTE_LIMITED_COUNT 128
+#define HTTP_ROUTE_NUL '\x06'
 
 /**
  * How the fixture answers a request for path. declared_length is the Content-Length it sends:
@@ -18,7 +19,7 @@
  * `trailers`, whole header lines, when given. Otherwise stall_milliseconds is a
  * pause before the answer. A request whose If-None-Match equals etag, or whose If-Modified-Since equals
  * last_modified, is answered 304. A route with an answer_limit above zero answers that many requests and is then
- * skipped, so a later route with the same path answers next.
+ * skipped, so a later route with the same path answers next. HTTP_ROUTE_NUL in extra_headers is sent as a zero byte.
  */
 typedef struct http_route {
     const char *path;

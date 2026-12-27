@@ -259,6 +259,30 @@ static int is_fast_fallback_refused(void) {
     return fast_fallback_refused;
 }
 
+static int header_forms_refused;
+
+void download_windows_refuse_header_forms(int count) {
+    header_forms_refused = count;
+}
+
+static int is_wire_header_refused(void) {
+    return header_forms_refused >= 1;
+}
+
+static int is_text_header_refused(void) {
+    return header_forms_refused >= 2;
+}
+
+static unsigned code_page_stand_in;
+
+void download_windows_write_in_code_page(unsigned code_page) {
+    code_page_stand_in = code_page;
+}
+
+static unsigned machine_code_page(void) {
+    return code_page_stand_in != 0 ? code_page_stand_in : CP_ACP;
+}
+
 static int refused_sign_in_options;
 
 void download_windows_refuse_sign_in_options(int count) {
@@ -285,6 +309,18 @@ static int resolve_as_told(HINTERNET request) {
 
 static int is_fast_fallback_refused(void) {
     return 0;
+}
+
+static int is_wire_header_refused(void) {
+    return 0;
+}
+
+static int is_text_header_refused(void) {
+    return 0;
+}
+
+static unsigned machine_code_page(void) {
+    return CP_ACP;
 }
 
 static int is_option_refused(int first_refusal) {
@@ -328,8 +364,8 @@ static int append_lines(char *headers, size_t size, int length, const char *cons
     return length;
 }
 
-/** The request's headers as one UTF-16 block, the credentials only when the hop is the url's own origin. */
-static wchar_t *request_headers(const download_request *request, int is_authorized) {
+/** The request's headers as one block of lines, the credentials only when the hop is the url's own origin. */
+static char *request_headers(const download_request *request, int is_authorized) {
     const char *authorization = is_authorized ? request->authorization : NULL;
     const char *const *secret = is_authorized ? request->secret_header_lines : NULL;
     size_t size = 128 + text_length(request->etag) + text_length(request->last_modified) + text_length(authorization) +
@@ -345,10 +381,7 @@ static wchar_t *request_headers(const download_request *request, int is_authoriz
     length = append_line(headers, size, length, "Content-Type: ", request->content_type);
     length = append_lines(headers, size, length, request->header_lines);
     append_lines(headers, size, length, secret);
-    int out_of_memory;
-    wchar_t *wide = to_wide_reporting(headers, &out_of_memory);
-    download_release(headers);
-    return wide;
+    return headers;
 }
 
 static long status_of(HINTERNET handle) {
@@ -359,51 +392,119 @@ static long status_of(HINTERNET handle) {
     return known ? (long)status : 0;
 }
 
-/** Every header line of the answer in UTF-8, the status line first; NULL with *out_of_memory set when memory ran out. */
-static char *raw_headers(HINTERNET handle, int *out_of_memory) {
-    DWORD size = 0;
-    WinHttpQueryHeaders(handle, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, NULL, &size,
+/** The answer's head as `form` hands it out, a zero of any width behind its *size bytes; NULL when it does not. */
+static void *query_head(HINTERNET handle, DWORD form, DWORD *size, int *out_of_memory) {
+    *size = 0;
+    WinHttpQueryHeaders(handle, WINHTTP_QUERY_RAW_HEADERS_CRLF | form, WINHTTP_HEADER_NAME_BY_INDEX, NULL, size,
                         WINHTTP_NO_HEADER_INDEX);
-    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || size == 0) {
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || *size == 0) {
         return NULL;
     }
-    wchar_t *wide = download_allocate(size + sizeof(wchar_t));
-    if (wide == NULL) {
+    char *head = download_allocate(*size + sizeof(wchar_t));
+    if (head == NULL) {
         *out_of_memory = 1;
         return NULL;
     }
-    char *text = NULL;
-    if (WinHttpQueryHeaders(handle, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, wide, &size,
-                            WINHTTP_NO_HEADER_INDEX)) {
-        wide[size / sizeof(wchar_t)] = 0;
-        text = to_utf8(wide);
-        *out_of_memory = text == NULL;
+    if (!WinHttpQueryHeaders(handle, WINHTTP_QUERY_RAW_HEADERS_CRLF | form, WINHTTP_HEADER_NAME_BY_INDEX, head, size,
+                             WINHTTP_NO_HEADER_INDEX)) {
+        download_release(head);
+        return NULL;
     }
-    download_release(wide);
-    return text;
+    memset(head + *size, 0, sizeof(wchar_t));
+    return head;
 }
 
-/** Feeds each header line after the status line to the transfer; 0 when memory ran out. */
-static int keep_headers(transfer *state, const char *text) {
-    const char *line = strstr(text, "\r\n");
-    while (line != NULL && line[2] != 0) {
-        line += 2;
-        const char *end = strstr(line, "\r\n");
-        size_t length = end == NULL ? strlen(line) : (size_t)(end - line);
-        const char *colon = memchr(line, ':', length);
-        size_t name_length = colon == NULL ? 0 : (size_t)(colon - line);
-        if (colon != NULL && !transfer_keep_header(state, line, name_length, colon + 1, length - name_length - 1)) {
+/** The bytes that stand for text in this machine's code page, in which WinHTTP reads and writes a header. */
+static char *to_code_page(const wchar_t *wide) {
+    unsigned code_page = machine_code_page();
+    int size = WideCharToMultiByte(code_page, 0, wide, -1, NULL, 0, NULL, NULL);
+    char *bytes = size > 0 ? download_allocate((size_t)size) : NULL;
+    if (bytes != NULL) {
+        WideCharToMultiByte(code_page, 0, wide, -1, bytes, size, NULL, NULL);
+    }
+    return bytes;
+}
+
+static wchar_t *from_code_page(const char *bytes) {
+    unsigned code_page = machine_code_page();
+    int length = MultiByteToWideChar(code_page, 0, bytes, -1, NULL, 0);
+    wchar_t *wide = length > 0 ? download_allocate((size_t)length * sizeof(wchar_t)) : NULL;
+    if (wide != NULL) {
+        MultiByteToWideChar(code_page, 0, bytes, -1, wide, length);
+    }
+    return wide;
+}
+
+/** The head read as text and written back in the machine's code page, its length in *length. */
+static char *code_page_head(HINTERNET handle, size_t *length, int *out_of_memory) {
+    DWORD size = 0;
+    wchar_t *wide = is_text_header_refused() ? NULL : query_head(handle, 0, &size, out_of_memory);
+    if (wide == NULL) {
+        return NULL;
+    }
+    size_t letters = size / sizeof(wchar_t);
+    for (size_t index = 0; index < letters; index++) {
+        wide[index] = wide[index] == 0 ? L'\x01' : wide[index];
+    }
+    char *bytes = to_code_page(wide);
+    *out_of_memory = bytes == NULL;
+    *length = bytes == NULL ? 0 : strlen(bytes);
+    download_release(wide);
+    return bytes;
+}
+
+/**
+ * The answer's head as the bytes sent, the status line first, its length in *length; NULL with *out_of_memory set when
+ * memory ran out.
+ *
+ * @implNote An older Windows does not know the form that hands out the bytes, and answers it with an error or as wide
+ * characters, whose second byte is a zero.
+ */
+static char *raw_headers(HINTERNET handle, size_t *length, int *out_of_memory) {
+    DWORD size = 0;
+    char *sent = is_wire_header_refused()
+                     ? NULL
+                     : query_head(handle, WINHTTP_QUERY_FLAG_WIRE_ENCODING, &size, out_of_memory);
+    if (*out_of_memory || (sent != NULL && sent[1] != 0)) {
+        *length = size;
+        return sent;
+    }
+    download_release(sent);
+    return code_page_head(handle, length, out_of_memory);
+}
+
+/** The end of the line at `line`, which is `end` where no line end follows. */
+static const char *line_end(const char *line, const char *end) {
+    const char *at = line;
+    while (at < end && !(at[0] == '\r' && at + 1 < end && at[1] == '\n')) {
+        at++;
+    }
+    return at;
+}
+
+/** Feeds each header line after the status line to the transfer; 0 with the stop set when it takes no more. */
+static int take_header_lines(transfer *state, const char *head, size_t length) {
+    const char *end = head + length;
+    const char *line = line_end(head, end) + 2;
+    while (line < end) {
+        const char *next = line_end(line, end);
+        if (next > line && !transfer_take_header_line(state, line, (size_t)(next - line))) {
             return 0;
         }
-        line = end;
+        line = next + 2;
     }
-    return 1;
+    return transfer_end_header_lines(state);
 }
 
 /** @implNote Behind a named proxy the one name WinHTTP looks up is the proxy's, so the url's host is not to blame. */
 static void refuse_error(transfer *state, const hop_proxy *proxy, DWORD error) {
     char reason[48];
     snprintf(reason, sizeof reason, "WinHTTP error %lu", (unsigned long)error);
+    if (error == ERROR_WINHTTP_HEADER_SIZE_OVERFLOW) {
+        state->stop = STOP_HEAD_TOO_LARGE;
+        transfer_settle_stopped(state);
+        return;
+    }
     download_refuse_unfetched(state, proxy, reason);
     if (error == ERROR_WINHTTP_NAME_NOT_RESOLVED && proxy->way != PROXY_NAMED) {
         download_mark_host_unresolved(state->answer);
@@ -671,6 +772,108 @@ static int deadline_struck_at(transfer *state, int point) {
 }
 #endif
 
+typedef DWORD(WINAPI *add_headers_function)(HINTERNET, DWORD, ULONGLONG, ULONGLONG, DWORD, WINHTTP_EXTENDED_HEADER *);
+
+/** What takes a header as bytes; NULL on a Windows without it. */
+static add_headers_function wire_headers_function(void) {
+    HMODULE library = is_wire_header_refused() ? NULL : GetModuleHandleW(L"winhttp.dll");
+    return library == NULL ? NULL
+                           : (add_headers_function)(void *)GetProcAddress(library, "WinHttpAddRequestHeadersEx");
+}
+
+static DWORD count_lines(const char *lines) {
+    DWORD count = 0;
+    for (const char *end = strstr(lines, "\r\n"); end != NULL; end = strstr(end + 2, "\r\n")) {
+        count++;
+    }
+    return count;
+}
+
+/** Splits each of the `count` lines in place into its name and its value. */
+static void split_lines(char *lines, WINHTTP_EXTENDED_HEADER *headers, DWORD count) {
+    char *line = lines;
+    for (DWORD index = 0; index < count; index++) {
+        char *end = strstr(line, "\r\n");
+        char *colon = strchr(line, ':');
+        *end = 0;
+        *colon = 0;
+        headers[index].pszName = line;
+        headers[index].pszValue = colon + 1 + strspn(colon + 1, " \t");
+        line = end + 2;
+    }
+}
+
+static DWORD add_as_bytes(HINTERNET request, add_headers_function add_headers, char *lines) {
+    DWORD count = count_lines(lines);
+    WINHTTP_EXTENDED_HEADER *headers = download_allocate(count * sizeof *headers);
+    if (headers == NULL) {
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    split_lines(lines, headers, count);
+    DWORD error = add_headers(request, WINHTTP_ADDREQ_FLAG_ADD, 0, 0, count, headers);
+    download_release(headers);
+    return error;
+}
+
+/** Refuses the request by the name of the first of `lines` that `written` holds with other bytes. */
+static void refuse_unwritable_header(const transfer *state, const char *lines, const char *written) {
+    const char *name = lines;
+    for (size_t index = 0; lines[index] == written[index]; index++) {
+        name = lines[index] == '\n' ? lines + index + 1 : name;
+    }
+    download_refuse(state->answer, "write the header in ASCII, or fetch on a newer Windows",
+                    "this Windows cannot send the bytes of the header %.*s, so %s was not sent",
+                    (int)strcspn(name, ":"), name, state->shown_url);
+}
+
+/**
+ * The lines in the characters WinHTTP writes back as the same bytes; NULL with the answer settled when there are none
+ * or memory ran out.
+ */
+static wchar_t *in_code_page(const transfer *state, const char *lines) {
+    wchar_t *wide = from_code_page(lines);
+    char *written = wide == NULL ? NULL : to_code_page(wide);
+    int is_same = written != NULL && strcmp(written, lines) == 0;
+    if (written == NULL) {
+        download_out_of_memory(state->answer);
+    } else if (!is_same) {
+        refuse_unwritable_header(state, lines, written);
+    }
+    download_release(written);
+    if (!is_same) {
+        download_release(wide);
+        return NULL;
+    }
+    return wide;
+}
+
+/** Hands the lines to the request as the bytes the caller gave; 0 with the answer settled when it cannot. */
+static int add_lines(transfer *state, hop *current, char *lines) {
+    add_headers_function add_headers = wire_headers_function();
+    if (add_headers == NULL) {
+        current->io.headers = in_code_page(state, lines);
+        return current->io.headers != NULL;
+    }
+    DWORD error = add_as_bytes(current->handle, add_headers, lines);
+    if (error == ERROR_NOT_ENOUGH_MEMORY) {
+        download_out_of_memory(state->answer);
+    } else if (error != ERROR_SUCCESS) {
+        refuse_error(state, current->proxy, error);
+    }
+    return error == ERROR_SUCCESS;
+}
+
+static int add_request_headers(transfer *state, hop *current) {
+    char *lines = request_headers(&state->request, current->is_authorized);
+    if (lines == NULL) {
+        download_out_of_memory(state->answer);
+        return 0;
+    }
+    int is_added = lines[0] == 0 || add_lines(state, current, lines);
+    download_release(lines);
+    return is_added;
+}
+
 /** Sends the request and waits for its head; 1 when the head is there, 0 with the answer settled. */
 static int send_and_receive(transfer *state, hop *current) {
     const download_request *request = &state->request;
@@ -678,14 +881,12 @@ static int send_and_receive(transfer *state, hop *current) {
         refuse_error(state, current->proxy, ERROR_INVALID_PARAMETER);
         return 0;
     }
-    current->io.headers = request_headers(request, current->is_authorized);
-    if (current->io.headers == NULL) {
-        download_out_of_memory(state->answer);
+    if (!add_request_headers(state, current)) {
         return 0;
     }
     LPVOID data = request->body_length == 0 ? WINHTTP_NO_REQUEST_DATA : (LPVOID)request->body;
     DWORD length = (DWORD)request->body_length;
-    int has_headers = current->io.headers[0] != 0;
+    int has_headers = current->io.headers != NULL;
     DWORD error = ERROR_SUCCESS;
     current->connect_deadline = GetTickCount64() + download_connect_milliseconds(request);
     BOOL called = WinHttpSendRequest(current->handle, has_headers ? current->io.headers : WINHTTP_NO_ADDITIONAL_HEADERS,
@@ -788,7 +989,7 @@ static int came_over_tls(const hop *current) {
     return 1;
 }
 
-/** Reads the head of the answer just received; 0 with the answer settled when it is not the target's or memory ran out. */
+/** Reads the head of the answer just received; 0 with the answer settled when it is not the target's or not kept. */
 static int read_head(transfer *state, hop *current) {
     long status = status_of(current->handle);
     if (!came_over_tls(current)) {
@@ -796,14 +997,23 @@ static int read_head(transfer *state, hop *current) {
         return 0;
     }
     int out_of_memory = 0;
-    if (is_redirect(status) && transfer_follows_redirects(state)) {
+    size_t length = 0;
+    transfer_begin_response(state, status);
+    char *head = raw_headers(current->handle, &length, &out_of_memory);
+    if (head == NULL && !out_of_memory) {
+        download_refuse(state->answer, DOWNLOAD_NETWORK_FIX, "Windows did not hand out the headers %s answered with",
+                        state->shown_url);
+        return 0;
+    }
+    int is_taken = head == NULL || take_header_lines(state, head, length);
+    download_release(head);
+    if (!is_taken) {
+        transfer_settle_stopped(state);
+        return 0;
+    }
+    if (!out_of_memory && is_redirect(status) && transfer_follows_redirects(state)) {
         current->next = redirect_target(current->handle, current->parts->wide_url, &out_of_memory);
         current->redirected = 1;
-    } else {
-        transfer_begin_response(state, status);
-        char *text = raw_headers(current->handle, &out_of_memory);
-        out_of_memory = out_of_memory || (text != NULL && !keep_headers(state, text));
-        download_release(text);
     }
     if (out_of_memory) {
         download_release(current->next);

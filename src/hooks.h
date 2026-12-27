@@ -59,6 +59,15 @@ void download_windows_wake_late(int late);
 void download_windows_refuse_fast_fallback(int refused);
 
 /**
+ * Makes WinHTTP seem to refuse the first `count` forms a header is taken and handed out in: 1 the header's own bytes,
+ * as an older Windows, 2 text as well when handed out; 0 restores it.
+ */
+void download_windows_refuse_header_forms(int count);
+
+/** Has the library take `code_page` for the one WinHTTP reads and writes headers in; 0 restores the machine's own. */
+void download_windows_write_in_code_page(unsigned code_page);
+
+/**
  * Makes WinHTTP seem to refuse the first `count` options that withhold the Windows user's sign-in, as an older Windows
  * may refuse the first; 0 restores them.
  */

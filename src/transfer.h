@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "download/fetch.h"
+#include "headers.h"
 #include "url.h"
 
 /** Why a transfer's own callbacks ended it early; NONE while it runs. Each settles the answer its own way. */
@@ -12,6 +13,8 @@ typedef enum transfer_stop {
     STOP_NONE,
     STOP_NO_BODY,
     STOP_TOO_LARGE,
+    STOP_HEAD_TOO_LARGE,
+    STOP_HEADER_NOT_ALLOWED,
     STOP_BY_SINK,
     STOP_UNWRITABLE,
     STOP_OUT_OF_MEMORY,
@@ -21,7 +24,8 @@ typedef enum transfer_stop {
 
 /**
  * What takes an answer's head and body: memory, a file or the caller's stream. `takes_every_status` is set for a
- * stream, which hears the body of any final status; the others take a 2xx body only.
+ * stream, which hears the body of any final status; the others take a 2xx body only. `header`, NULL for one that wants
+ * none, hears each header of the final answer before `head`.
  */
 typedef struct transfer_consumer {
     void *context;
@@ -29,6 +33,7 @@ typedef struct transfer_consumer {
     transfer_stop (*head)(void *context, long status, const char *const *values, size_t count, int declared_known,
                           uint64_t declared);
     transfer_stop (*bytes)(void *context, const uint8_t *bytes, size_t length);
+    transfer_stop (*header)(void *context, const char *name, const char *value);
 } transfer_consumer;
 
 /**
@@ -49,6 +54,9 @@ typedef struct transfer {
     int head_taken;
     transfer_stop stop;
     size_t name_count;
+    size_t head_size;
+    header_line held;
+    header_list headers;
 } transfer;
 
 /** Reads request to its full shape into the transfer and empties the answer; 0 with the answer settled when unusable. */
@@ -58,11 +66,20 @@ int transfer_start(transfer *state, const download_request *request, download_an
 /** Forgets the last response's head, as a redirect or a 1xx does before the next one, and takes status as the new one's. */
 void transfer_begin_response(transfer *state, long status);
 
-/** Keeps one response header when it is a validator or a name the request asked for; 0 when memory ran out. */
-int transfer_keep_header(transfer *state, const char *name, size_t name_length, const char *value,
-                         size_t value_length);
+/**
+ * Takes one header line of a response, its line end left out, and keeps the header when it is a validator, a name the
+ * request asked for or the consumer hears them all; 0 with the stop set when memory ran out, the head has grown past
+ * DOWNLOAD_HEAD_LIMIT or HTTP does not allow the line.
+ *
+ * @implNote libcurl before 8.18.0 hands on the rest of a folded line as a line of its own, so each is held until the
+ * next one or transfer_end_header_lines tells that it is whole.
+ */
+int transfer_take_header_line(transfer *state, const char *line, size_t length);
 
-/** Whether the request's method may be redirected: only a GET is. */
+/** Takes the last header line, once the head has ended; 0 as transfer_take_header_line. */
+int transfer_end_header_lines(transfer *state);
+
+/** Whether a redirect is followed: only a GET's is, and not where the request wants it answered. */
 int transfer_follows_redirects(const transfer *state);
 
 /**

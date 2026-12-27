@@ -45,9 +45,9 @@ The variables mean the same on every system, since `proxy.c` reads them and neit
   system's proxy too, not for one the request names.
 - **A SOCKS5 proxy is offered the user and the password given with it and nothing else** (`CURLOPT_SOCKS5_AUTH`).
   libcurl left to itself also offers the user's own Kerberos sign-in (measured with 8.19.0). The option came with
-  7.55.0, so a libcurl 7.54 still offers it.
+  7.55.0, so on libcurl 7.54 a `socks5` or `socks5h` proxy is refused, naming the variable; every other kind works.
 - **On Windows a user and a password are UTF-8**, percent-decoded: WinHTTP takes them as UTF-16. `%E9` alone is refused,
-  naming the variable. libcurl sends any bytes.
+  naming the variable, and so are a request's own `proxy_user` and `proxy_password`. libcurl sends any bytes.
 - **A value that cannot be used is refused**, naming the variable and never its value, and nothing is sent: no direct
   connection and no other proxy takes its place. This is stricter than libcurl, which connects to a cloud machine's
   credential address, and to the host `user` for a password with a `/` in it.
@@ -127,7 +127,8 @@ Each cell is five requests, measured 2026-12-27 on Windows 11 build 26300:
   with both kinds of address the first IPv6 one gets 300 ms, then the first IPv4 one the whole connect timeout, then the
   IPv6 one again with the whole timeout. This holds for every host, not for localhost alone. A closed port on this
   machine was given up well before the 300 ms. So where IPv6 needs longer than 300 ms and IPv4 swallows every packet,
-  WinHTTP comes back to IPv6 later than `connect_milliseconds` allows: the request ends as CONNECT.
+  WinHTTP comes back to IPv6 later than `connect_milliseconds` allows: the request ends as CONNECT. The order is the
+  page's claim and was not measured; two IPv4 addresses behaved otherwise (see [Deadlines](#deadlines)).
 - **The page names no Windows version for it.** A Windows that does not know the option refuses it, which is ignored:
   the request connects as before (`transport_test`, the refusal through a test hook).
 - **libcurl does this by itself**: curl for Windows 8.23.0 connected in 2 ms and 8.19.0 in 204 to 208 ms, the delay it
@@ -146,14 +147,14 @@ pausing 700 ms between parts, the first part reached the sink well before the la
   3 s ended an address that swallows packets after 4.0 s, 5 s after 8.0 s and 15 s after 16.0 s, and neither a TLS
   handshake nor a proxy's answer to a CONNECT is under it. The transfer's own wait ends the connection instead, at 500
   to 550 ms for 500 (`transport_test`).
-- **On Windows a host's second address is seldom tried after one that swallows packets.** When WinHTTP's timeout fires
-  it ends the whole connection, and the next address gets its turn only once Windows' own TCP gives the first one up,
-  after 21 s. Of two IPv4 addresses, the first dead and the second answering, a timeout of 250 ms to 15 s never reached
-  the second, and one of 60 s did after 21.2 s (measured 2026-12-27 with the two addresses put in place of a lookup's
-  answer). So a shorter timeout for WinHTTP would help no such host and would cut short one that is only slow; what
-  reaches the second address is a `connect_milliseconds` above 21 s, and above 43 s the third. A closed port is given
-  up after two seconds, and the next address follows. libcurl tries IPv6 and IPv4 side by side, and 8.5.0 gives an
-  address half of what is left while another follows (`lib/connect.c`).
+- **On Windows a second address of the same kind is seldom tried after one that swallows packets.** When WinHTTP's
+  timeout fires it ends the whole connection, and the next address gets its turn only once Windows' own TCP gives the
+  first one up, after 21 s. Of two IPv4 addresses, the first dead and the second answering, a timeout of 250 ms to 15 s
+  never reached the second, and one of 60 s did after 21.2 s (measured 2026-12-27 with the two addresses put in place
+  of a lookup's answer). So a shorter timeout for WinHTTP would help no such host and would cut short one that is only
+  slow; what reaches the second address is a `connect_milliseconds` above 21 s, with the overall and the idle deadline,
+  where set, above it too. A closed port is given up after two seconds, and the next address follows. libcurl tries
+  IPv6 and IPv4 side by side, and 8.5.0 gives an address half of what is left while another follows (`lib/connect.c`).
 - **WinHTTP's receive timeout fires on a grid of about four seconds**: an idle timeout of 300 ms, 600 ms, 1.2 s or
   2.4 s ended the stream at 3.98 s, and 5 s at 7.97 s. WinHTTP therefore runs asynchronously: each call's completion
   is an event, and the idle deadline and what is left of the overall one bound each wait for it, so they land within
@@ -195,6 +196,33 @@ that certificate trusted by the system.
   does not allow it for the body, so neither is overwritten. The header lines in the list it is given are the one
   copy it lets the caller reach, and they are overwritten.
 - So a process that must hold no trace of an answer ends once it has used it.
+
+## An answer's headers
+
+Measured with WinHTTP of Windows 11 and libcurl 8.19.0 (2026-12-27):
+
+- **WinHTTP sorts them**: the names it knows come first, in its own case, each with its repeats together and in the
+  order sent. libcurl hands them on as they came. So the library promises only the order of one name's repeats.
+- **WinHTTP reads a value in the machine's code page**, so a UTF-8 value became other text. With
+  `WINHTTP_QUERY_FLAG_WIRE_ENCODING` it hands out the bytes. A Windows that does not know the flag is asked for the
+  text, which is written back in that code page; a test takes that way too (`answer_head_test`), on a Windows whose
+  code page is 1252.
+- **WinHTTP writes a request's header in that code page too**: a UTF-8 `é` went out as the one byte `E9`, and a letter
+  the page lacks ended the request as error 87. `WinHttpAddRequestHeadersEx` takes the bytes. On a Windows without it
+  the bytes are given as that page's characters, and a header whose bytes do not come back the same is refused by its
+  name.
+- **What breaks the rules of HTTP**: WinHTTP refuses by itself (12152) a name with a carriage return, a zero byte, a
+  blank or a letter past ASCII inside, an empty one, and a value with a control character. libcurl hands all of them on
+  but the zero byte, so the library holds the rule itself (`answer_head_test`). A blank between a name and
+  its colon WinHTTP takes away unseen, as RFC 9112 asks of a proxy, where libcurl's answer is refused.
+- **A folded line** is joined by WinHTTP, which puts two blanks in the place of the line end and keeps those that
+  follow, and for the header callback by libcurl from 8.18.0 on. An older one, as Debian 13, Ubuntu 24.04
+  and macOS ship, hands its rest on as a line of its own, so the library joins it itself (a stand-in libcurl).
+- **A line starting with `HTTP/` in the middle of a head** is no status line: only the first of a head is read as one.
+- **Windows hands out the head in two forms**, its bytes and its text; an answer it hands out in neither is refused,
+  never taken for one without headers.
+- **WinHTTP refuses a head past 64 KiB** (12182), which answers as the library's own limit does. libcurl takes 100 KB in
+  one line and 300 KB in all.
 
 ## Trailers and HEAD
 

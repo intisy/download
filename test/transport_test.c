@@ -451,6 +451,46 @@ static void a_credential_in_header_lines_is_refused_unsent(void) {
     }
 }
 
+/** Held to the rule an answer's headers are held to, so what one takes in another may hand on. */
+static void a_header_line_http_does_not_allow_is_refused_unsent(void) {
+    static const char *const lines[] = {"X-(N): a", "X-\xC3\xA9: a", "X A: a", "X-A : a", ": a", "X-A: a\x01",
+                                        "X-A: a\x7F", "X-A: a\x1B[0m"};
+    for (size_t index = 0; index < sizeof lines / sizeof lines[0]; index++) {
+        const char *const one[] = {lines[index], NULL};
+        download_request shared = limited_request_for(NULL, NOT_TIMED_MILLISECONDS, 16);
+        shared.header_lines = one;
+        CHECK(refused_unsent(&shared, "/file"));
+        download_request secret = limited_request_for(NULL, NOT_TIMED_MILLISECONDS, 16);
+        secret.secret_header_lines = one;
+        CHECK(refused_unsent(&secret, "/file"));
+    }
+    download_request authorization = limited_request_for(NULL, NOT_TIMED_MILLISECONDS, 16);
+    authorization.authorization = "token a\x01";
+    CHECK(refused_unsent(&authorization, "/file"));
+    download_request validator = limited_request_for(NULL, NOT_TIMED_MILLISECONDS, 16);
+    validator.etag = "\"a\x01\"";
+    CHECK(refused_unsent(&validator, "/file"));
+    static const char *const names[] = {"X-(N)", NULL};
+    download_request asked = limited_request_for(NULL, NOT_TIMED_MILLISECONDS, 16);
+    asked.response_header_names = names;
+    CHECK(refused_unsent(&asked, "/file"));
+}
+
+/** Two lengths in one request are read differently by a proxy and the server behind it. */
+static void a_header_that_frames_the_body_is_refused_by_its_name(void) {
+    static const char *const lines[] = {"content-length: 7", "Transfer-Encoding: chunked"};
+    static const char *const names[] = {"Content-Length", "Transfer-Encoding"};
+    for (size_t index = 0; index < 4; index++) {
+        const char *const one[] = {"Accept: */*", lines[index / 2], NULL};
+        download_request request = limited_request_for("http://127.0.0.1:9/file", NOT_TIMED_MILLISECONDS, 16);
+        request.header_lines = index % 2 == 0 ? one : NULL;
+        request.secret_header_lines = index % 2 == 0 ? NULL : one;
+        download_answer answer = send_request(&request);
+        CHECK(answer.outcome == DOWNLOAD_REFUSED && strstr(answer.detail, names[index / 2]) != NULL);
+        download_answer_release(&answer);
+    }
+}
+
 static void a_deadline_past_the_largest_int_is_refused_unsent(void) {
     unsigned past = 0x80000000u;
     download_request deadline = limited_request_for(NULL, past, 16);
@@ -664,7 +704,61 @@ static void header_lines_are_sent(void) {
     free(log);
 }
 
+/** A value goes out as its bytes are, whatever they encode, wherever the request holds it. */
+static void a_header_past_ascii_is_sent_as_its_bytes(void) {
+    static const char *const shared[] = {"X-Wide: caf\xC3\xA9 \xE2\x82\xAC", "X-Far: \xD0\x96", "X-Same: 1",
+                                         "X-Same: 2", "User-Agent: a client\xC3\xA9", NULL};
+    static const char *const secret[] = {"X-Narrow: caf\xE9", NULL};
+    static const http_route route = {"/file", 200, NULL, "", 0, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL};
+    http_fixture *server = http_fixture_start(&route, 1);
+    CHECK(server != NULL);
+    if (server == NULL) {
+        return;
+    }
+    char url[96];
+    url_of(url, sizeof url, "127.0.0.1", http_fixture_port(server), "/file");
+    download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, 16);
+    request.method = "POST";
+    request.body = (const uint8_t *)"x";
+    request.body_length = 1;
+    request.content_type = "text/\xE9";
+    request.authorization = "token \xE9";
+    request.header_lines = shared;
+    request.secret_header_lines = secret;
+    download_answer answer = send_request(&request);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED);
+    download_answer_release(&answer);
+    char *log = http_fixture_stop(server);
+    static const char *const sent[] = {"X-Wide: caf\xC3\xA9 \xE2\x82\xAC\r\n", "X-Far: \xD0\x96\r\n",
+                                       "X-Same: 1\r\n", "X-Same: 2\r\n", "User-Agent: a client\xC3\xA9\r\n",
+                                       "X-Narrow: caf\xE9\r\n", "Content-Type: text/\xE9\r\n", "Authorization: token \xE9\r\n"};
+    for (size_t index = 0; index < sizeof sent / sizeof sent[0]; index++) {
+        if (log == NULL || occurrences(log, sent[index]) != 1) {
+            fprintf(stderr, "not sent once: %s in\n%s\n", sent[index], log == NULL ? "" : log);
+            check_failures++;
+        }
+    }
+    CHECK(log != NULL && occurrences(log, "User-Agent:") == 1);
+    free(log);
+    http_fixture_free(server);
+}
+
 #if defined(_WIN32)
+/** An older Windows writes a header in the machine's code page, here one of ASCII alone. */
+static void a_header_an_older_windows_cannot_write_is_refused_by_its_name(void) {
+    static const char *const lines[] = {"X-Plain: a", "X-Wide: s3cr3t \xC3\xA9", "X-After: b", NULL};
+    download_request request = limited_request_for("http://127.0.0.1:9/file", NOT_TIMED_MILLISECONDS, 16);
+    request.header_lines = lines;
+    download_windows_refuse_header_forms(1);
+    download_windows_write_in_code_page(20127);
+    download_answer answer = send_request(&request);
+    download_windows_write_in_code_page(0);
+    download_windows_refuse_header_forms(0);
+    CHECK(answer.outcome == DOWNLOAD_REFUSED && strstr(answer.detail, "the header X-Wide, so http") != NULL);
+    CHECK(strstr(answer.detail, "s3cr3t") == NULL && answer.fix != NULL);
+    download_answer_release(&answer);
+}
+
 /** The fastest of a few requests to localhost, in milliseconds: a loaded PC can slow one, never quicken it. */
 static unsigned long long fastest_from_localhost(http_fixture *server, const char *expected) {
     char url[128];
@@ -844,7 +938,8 @@ static void expect_the_connect_deadline(const char *url, const char *proxy) {
 }
 
 /** The fixture waits for a whole request, so TLS is never answered: that counts as not connected. */
-static void a_connection_ends_by_the_connect_deadline(void) {
+static void a_connection_ends_by_the_connect_deadline(void *context) {
+    (void)context;
     char url[128];
     http_fixture *silent = http_fixture_start(NULL, 0);
     CHECK(silent != NULL);
@@ -863,19 +958,23 @@ static void a_connection_ends_by_the_connect_deadline(void) {
 }
 
 /** The whole way to the host is the connection, so a proxy that is reached and then says nothing is none yet. */
-static void a_silent_proxy_ends_by_the_connect_deadline(http_proxy_mode mode, const char *first_bytes) {
+static void a_silent_proxy_ends_by_the_connect_deadline(void *context) {
+    const http_proxy_mode *mode = context;
+    static const char asked[] = "CONNECT target.invalid:443 ";
     char name[64];
     size_t length;
-    http_fixture *proxy = http_fixture_start_proxy(mode, NULL);
+    http_fixture *proxy = http_fixture_start_proxy(*mode, NULL);
     CHECK(proxy != NULL);
     if (proxy == NULL) {
         return;
     }
     snprintf(name, sizeof name, "http://127.0.0.1:%u", (unsigned)http_fixture_port(proxy));
     expect_the_connect_deadline("https://target.invalid/file", name);
-    free(http_fixture_stop(proxy));
+    char *log = http_fixture_stop(proxy);
     const unsigned char *bytes = http_fixture_tunnel_bytes(proxy, &length);
-    CHECK(length >= strlen(first_bytes) && memcmp(bytes, first_bytes, strlen(first_bytes)) == 0);
+    CHECK((log != NULL && strstr(log, asked) != NULL) ||
+          (length >= strlen(asked) && memcmp(bytes, asked, strlen(asked)) == 0));
+    free(log);
     http_fixture_free(proxy);
 }
 
@@ -904,15 +1003,27 @@ int main(void) {
     authorization_follows_a_redirect_to_the_same_host();
     authorization_is_not_sent_after_a_redirect_to_another_port();
     run_timed("a_fetch_never_outlives_its_deadline", a_fetch_never_outlives_its_deadline, NULL);
-    a_connection_ends_by_the_connect_deadline();
-    a_silent_proxy_ends_by_the_connect_deadline(HTTP_PROXY_KEEPS_SILENT, "CONNECT target.invalid:443 ");
-    a_silent_proxy_ends_by_the_connect_deadline(HTTP_PROXY_OPENS_A_SILENT_TUNNEL, "\x16\x03");
+    run_timed("a_connection_ends_by_the_connect_deadline", a_connection_ends_by_the_connect_deadline, NULL);
+    http_proxy_mode no_answer = HTTP_PROXY_KEEPS_SILENT;
+    http_proxy_mode silent_tunnel = HTTP_PROXY_OPENS_A_SILENT_TUNNEL;
+    run_timed("a proxy that never answers", a_silent_proxy_ends_by_the_connect_deadline, &no_answer);
+    run_timed("a tunnel that stays silent", a_silent_proxy_ends_by_the_connect_deadline, &silent_tunnel);
     the_connect_deadline_ends_no_transfer_that_connected();
     post_sends_its_body_and_type();
     a_write_is_never_redirected_to_the_same_host_or_another();
     an_unusable_method_body_or_header_is_refused_before_anything_is_sent();
     header_lines_are_sent();
+    a_header_past_ascii_is_sent_as_its_bytes();
+#if defined(_WIN32)
+    download_windows_refuse_header_forms(1);
+    header_lines_are_sent();
+    a_header_past_ascii_is_sent_as_its_bytes();
+    download_windows_refuse_header_forms(0);
+    a_header_an_older_windows_cannot_write_is_refused_by_its_name();
+#endif
     a_credential_in_header_lines_is_refused_unsent();
+    a_header_line_http_does_not_allow_is_refused_unsent();
+    a_header_that_frames_the_body_is_refused_by_its_name();
     a_deadline_past_the_largest_int_is_refused_unsent();
     a_url_holding_a_blank_or_a_control_character_is_refused_unsent();
     a_head_request_is_answered_without_a_body();

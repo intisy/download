@@ -326,6 +326,10 @@ static void answer_route(http_fixture *fixture, fixture_socket connection, const
         return;
     }
     head_of(route, text, sizeof text);
+    if (strncmp(head, "HEAD ", 5) == 0) {
+        send_all(connection, text, strlen(text));
+        return;
+    }
     if (route->declared_length == HTTP_ROUTE_DRIP) {
         drip(fixture, connection, text, strlen(text), route->stall_milliseconds);
         drip(fixture, connection, route->body == NULL ? "" : route->body, route->body_length,

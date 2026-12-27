@@ -207,6 +207,10 @@ Measured with WinHTTP of Windows 11 and libcurl 8.19.0 (2026-12-27):
   `WINHTTP_QUERY_FLAG_WIRE_ENCODING` it hands out the bytes. A Windows that does not know the flag is asked for the
   text, which is written back in that code page; a test takes that way too (`answer_head_test`), on a Windows whose
   code page is 1252.
+- **WinHTTP writes a request's header in that code page too**: a UTF-8 `é` went out as the one byte `E9`, and a letter
+  the page lacks ended the request as error 87. `WinHttpAddRequestHeadersEx` takes the bytes. On a Windows without it
+  the bytes are given as that page's characters, and a header whose bytes do not come back the same is refused by its
+  name.
 - **A lone carriage return inside a value**: WinHTTP refuses the answer (12152), libcurl hands it on, and a blank takes
   its place. A blank between a name and its colon is dropped.
 - **A folded line** is joined by both. An older libcurl hands its rest on as a line of its own, which is left out.

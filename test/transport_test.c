@@ -664,7 +664,61 @@ static void header_lines_are_sent(void) {
     free(log);
 }
 
+/** A value goes out as its bytes are, whatever they encode, wherever the request holds it. */
+static void a_header_past_ascii_is_sent_as_its_bytes(void) {
+    static const char *const shared[] = {"X-Wide: caf\xC3\xA9 \xE2\x82\xAC", "X-Far: \xD0\x96", "X-Same: 1",
+                                         "X-Same: 2", "User-Agent: a client\xC3\xA9", NULL};
+    static const char *const secret[] = {"X-Narrow: caf\xE9", NULL};
+    static const http_route route = {"/file", 200, NULL, "", 0, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL};
+    http_fixture *server = http_fixture_start(&route, 1);
+    CHECK(server != NULL);
+    if (server == NULL) {
+        return;
+    }
+    char url[96];
+    url_of(url, sizeof url, "127.0.0.1", http_fixture_port(server), "/file");
+    download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, 16);
+    request.method = "POST";
+    request.body = (const uint8_t *)"x";
+    request.body_length = 1;
+    request.content_type = "text/\xE9";
+    request.authorization = "token \xE9";
+    request.header_lines = shared;
+    request.secret_header_lines = secret;
+    download_answer answer = send_request(&request);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED);
+    download_answer_release(&answer);
+    char *log = http_fixture_stop(server);
+    static const char *const sent[] = {"X-Wide: caf\xC3\xA9 \xE2\x82\xAC\r\n", "X-Far: \xD0\x96\r\n",
+                                       "X-Same: 1\r\n", "X-Same: 2\r\n", "User-Agent: a client\xC3\xA9\r\n",
+                                       "X-Narrow: caf\xE9\r\n", "Content-Type: text/\xE9\r\n", "Authorization: token \xE9\r\n"};
+    for (size_t index = 0; index < sizeof sent / sizeof sent[0]; index++) {
+        if (log == NULL || occurrences(log, sent[index]) != 1) {
+            fprintf(stderr, "not sent once: %s in\n%s\n", sent[index], log == NULL ? "" : log);
+            check_failures++;
+        }
+    }
+    CHECK(log != NULL && occurrences(log, "User-Agent:") == 1);
+    free(log);
+    http_fixture_free(server);
+}
+
 #if defined(_WIN32)
+/** An older Windows writes a header in the machine's code page, here one of ASCII alone. */
+static void a_header_an_older_windows_cannot_write_is_refused_by_its_name(void) {
+    static const char *const lines[] = {"X-Plain: a", "X-Wide: s3cr3t \xC3\xA9", "X-After: b", NULL};
+    download_request request = limited_request_for("http://127.0.0.1:9/file", NOT_TIMED_MILLISECONDS, 16);
+    request.header_lines = lines;
+    download_windows_refuse_wire_headers(1);
+    download_windows_write_in_code_page(20127);
+    download_answer answer = send_request(&request);
+    download_windows_write_in_code_page(0);
+    download_windows_refuse_wire_headers(0);
+    CHECK(answer.outcome == DOWNLOAD_REFUSED && strstr(answer.detail, "the header X-Wide, so http") != NULL);
+    CHECK(strstr(answer.detail, "s3cr3t") == NULL && answer.fix != NULL);
+    download_answer_release(&answer);
+}
+
 /** The fastest of a few requests to localhost, in milliseconds: a loaded PC can slow one, never quicken it. */
 static unsigned long long fastest_from_localhost(http_fixture *server, const char *expected) {
     char url[128];
@@ -912,6 +966,14 @@ int main(void) {
     a_write_is_never_redirected_to_the_same_host_or_another();
     an_unusable_method_body_or_header_is_refused_before_anything_is_sent();
     header_lines_are_sent();
+    a_header_past_ascii_is_sent_as_its_bytes();
+#if defined(_WIN32)
+    download_windows_refuse_wire_headers(1);
+    header_lines_are_sent();
+    a_header_past_ascii_is_sent_as_its_bytes();
+    download_windows_refuse_wire_headers(0);
+    a_header_an_older_windows_cannot_write_is_refused_by_its_name();
+#endif
     a_credential_in_header_lines_is_refused_unsent();
     a_deadline_past_the_largest_int_is_refused_unsent();
     a_url_holding_a_blank_or_a_control_character_is_refused_unsent();

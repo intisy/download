@@ -119,7 +119,8 @@ Each cell is five requests, measured 2026-12-27 on Windows 11 build 26300:
   with both kinds of address the first IPv6 one gets 300 ms, then the first IPv4 one the whole connect timeout, then the
   IPv6 one again with the whole timeout. This holds for every host, not for localhost alone. A closed port on this
   machine was given up well before the 300 ms. So where IPv6 needs longer than 300 ms and IPv4 swallows every packet,
-  the connection comes only after the 300 ms and the whole connect timeout.
+  WinHTTP connects only after the 300 ms and the whole connect timeout, which is later than `connect_milliseconds`
+  allows: the request ends as CONNECT.
 - **The page names no Windows version for it.** A Windows that does not know the option refuses it, which is ignored:
   the request connects as before (`transport_test`, the refusal through a test hook).
 - **libcurl does this by itself**: curl for Windows 8.23.0 connected in 2 ms and 8.19.0 in 204 to 208 ms, the delay it
@@ -134,6 +135,12 @@ pausing 700 ms between parts, the first part reached the sink well before the la
 
 ## Deadlines
 
+- **WinHTTP's connect timeout bounds no connection**: it is given to each address anew, and neither a TLS handshake nor
+  a proxy's answer to a CONNECT is under it. With 500 ms, a closed port of `localhost` ended after 4.1 s as an error and
+  a server that never answered TLS only with the overall deadline. The transfer's own wait ends it instead, at 500 to
+  550 ms (`transport_test`). An address that swallows packets uses up the whole time, so WinHTTP never comes to the
+  next one. libcurl does: its connect timeout bounds the whole phase, it tries IPv6 and IPv4 side by side, and 8.5.0
+  gives an address half of what is left while another follows (`lib/connect.c`).
 - **WinHTTP's receive timeout fires on a grid of about four seconds**: an idle timeout of 300 ms, 600 ms, 1.2 s or
   2.4 s ended the stream at 3.98 s, and 5 s at 7.97 s. WinHTTP therefore runs asynchronously: each call's completion
   is an event, and the idle deadline and what is left of the overall one bound each wait for it, so they land within

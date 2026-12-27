@@ -435,8 +435,8 @@ static char *redirect_target(HINTERNET handle, const wchar_t *current, int *out_
 
 /**
  * One hop's asynchronous calls: WinHTTP's completion callback records each call's result and signals `completed`,
- * and `closed` once the request handle is gone; a token's stop signals `stop`. The headers and the read buffer the
- * calls were given live here until `closed`.
+ * `connected` once the request itself is on its way, and `closed` once the request handle is gone; a token's stop
+ * signals `stop`. The headers and the read buffer the calls were given live here until `closed`.
  *
  * @implNote The transfer's own thread opens, uses and closes every handle, and nothing else ever closes one: a stop,
  * the idle deadline and the overall deadline end a wait, and the thread then closes the handle itself. So no handle
@@ -445,6 +445,7 @@ static char *redirect_target(HINTERNET handle, const wchar_t *current, int *out_
  */
 typedef struct hop_io {
     HANDLE completed;
+    HANDLE connected;
     HANDLE closed;
     HANDLE stop;
     DWORD error;
@@ -468,6 +469,8 @@ static void CALLBACK on_status(HINTERNET handle, DWORD_PTR context, DWORD status
     }
     if (status == WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE || status == WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE) {
         record_completion(io, ERROR_SUCCESS, 0);
+    } else if (status == WINHTTP_CALLBACK_STATUS_SENDING_REQUEST) {
+        SetEvent(io->connected);
     } else if (status == WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE) {
         record_completion(io, ERROR_SUCCESS, *(const DWORD *)information);
     } else if (status == WINHTTP_CALLBACK_STATUS_READ_COMPLETE) {
@@ -487,14 +490,16 @@ static void signal_stop(void *context) {
 static int start_io(hop_io *io) {
     memset(io, 0, sizeof *io);
     io->completed = CreateEventW(NULL, FALSE, FALSE, NULL);
+    io->connected = CreateEventW(NULL, TRUE, FALSE, NULL);
     io->closed = CreateEventW(NULL, TRUE, FALSE, NULL);
     io->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
     io->chunk = download_allocate(READ_CHUNK);
-    return io->completed != NULL && io->closed != NULL && io->stop != NULL && io->chunk != NULL;
+    return io->completed != NULL && io->connected != NULL && io->closed != NULL && io->stop != NULL &&
+           io->chunk != NULL;
 }
 
 static void end_io(hop_io *io) {
-    HANDLE events[] = {io->completed, io->closed, io->stop};
+    HANDLE events[] = {io->completed, io->connected, io->closed, io->stop};
     for (size_t index = 0; index < sizeof events / sizeof events[0]; index++) {
         if (events[index] != NULL) {
             CloseHandle(events[index]);
@@ -507,6 +512,8 @@ static void end_io(hop_io *io) {
 typedef enum wait_end {
     WAIT_COMPLETED,
     WAIT_STOPPED,
+    WAIT_CONNECTED,
+    WAIT_CONNECT,
     WAIT_IDLE,
     WAIT_DEADLINE
 } wait_end;
@@ -531,31 +538,59 @@ static void wake_late(HANDLE completed) {
 }
 #endif
 
+/** When a wait runs out, 0 never, and what it then ends as. */
+typedef struct wait_limit {
+    ULONGLONG at;
+    wait_end end;
+} wait_limit;
+
+static wait_limit earlier(wait_limit first, ULONGLONG at, wait_end end) {
+    wait_limit other = {at, end};
+    return at != 0 && (first.at == 0 || at < first.at) ? other : first;
+}
+
+static DWORD until(ULONGLONG at) {
+    ULONGLONG now = GetTickCount64();
+    ULONGLONG left = at == 0 ? INFINITE : (at > now ? at - now : 0);
+    return left >= INFINITE ? INFINITE : (DWORD)left;
+}
+
 /**
- * Waits for the call in flight, bounded by the idle deadline and what is left of the overall one.
+ * Waits until the limit for the call in flight, or for the connection when `connecting`.
  *
  * @implNote On a loaded PC the thread wakes some time after its wait ran out, so what came until then is looked for
  * once more: an answer that is there is not reported as missing.
  */
-static wait_end wait_for(hop_io *io, const transfer *state, ULONGLONG deadline) {
-    DWORD idle = state->request.idle_milliseconds;
-    ULONGLONG now = GetTickCount64();
-    ULONGLONG left = deadline == 0 ? INFINITE : (deadline > now ? deadline - now : 0);
-    DWORD until_deadline = left >= INFINITE ? INFINITE : (DWORD)left;
-    int idle_first = idle != 0 && idle < until_deadline;
-    HANDLE events[] = {io->completed, io->stop};
-    DWORD got = WaitForMultipleObjects(2, events, FALSE, idle_first ? idle : until_deadline);
+static wait_end wait_until(hop_io *io, wait_limit limit, int connecting) {
+    HANDLE events[] = {io->completed, io->stop, io->connected};
+    static const wait_end ends[] = {WAIT_COMPLETED, WAIT_STOPPED, WAIT_CONNECTED};
+    DWORD count = connecting ? 3 : 2;
+    DWORD got = WaitForMultipleObjects(count, events, FALSE, until(limit.at));
     if (got == WAIT_TIMEOUT) {
         wake_late(io->completed);
-        got = WaitForMultipleObjects(2, events, FALSE, 0);
+        got = WaitForMultipleObjects(count, events, FALSE, 0);
     }
-    if (got == WAIT_OBJECT_0) {
-        return WAIT_COMPLETED;
+    return got < WAIT_OBJECT_0 + count ? ends[got - WAIT_OBJECT_0] : limit.end;
+}
+
+/**
+ * Waits for the call in flight, bounded by the idle deadline, what is left of the overall one and, until the connection
+ * stands, by `connect_deadline`, 0 for none.
+ *
+ * @implNote WinHTTP gives its own connect timeout to each address anew and none to a TLS handshake or a proxy's answer,
+ * so it bounds no connection as a whole.
+ */
+static wait_end wait_for(hop_io *io, const transfer *state, ULONGLONG deadline, ULONGLONG connect_deadline) {
+    DWORD idle = state->request.idle_milliseconds;
+    wait_limit limit = {deadline, WAIT_DEADLINE};
+    limit = earlier(limit, idle == 0 ? 0 : GetTickCount64() + idle, WAIT_IDLE);
+    if (connect_deadline != 0) {
+        wait_end end = wait_until(io, earlier(limit, connect_deadline, WAIT_CONNECT), 1);
+        if (end != WAIT_CONNECTED) {
+            return end;
+        }
     }
-    if (got == WAIT_OBJECT_0 + 1) {
-        return WAIT_STOPPED;
-    }
-    return idle_first ? WAIT_IDLE : WAIT_DEADLINE;
+    return wait_until(io, limit, 0);
 }
 
 typedef enum call_end {
@@ -571,19 +606,22 @@ typedef struct hop {
     char *next;
     int redirected;
     ULONGLONG deadline;
+    ULONGLONG connect_deadline;
     HINTERNET handle;
     hop_io io;
     const url_parts *parts;
     const hop_proxy *proxy;
 } hop;
 
-/** Settles a wait that ended without its call completing: the token's stop, the idle deadline, or the deadline. */
+/** Settles a wait that ended without its call completing: the token's stop or one of the three deadlines. */
 static void settle_wait(transfer *state, wait_end end) {
     if (end == WAIT_STOPPED) {
         state->stop = STOP_CANCELLED;
         transfer_settle_stopped(state);
     } else {
-        transfer_settle_timed_out(state, end == WAIT_IDLE ? DOWNLOAD_CUT_IDLE : DOWNLOAD_CUT_DEADLINE);
+        transfer_settle_timed_out(state, end == WAIT_IDLE      ? DOWNLOAD_CUT_IDLE
+                                         : end == WAIT_CONNECT ? DOWNLOAD_CUT_CONNECT
+                                                               : DOWNLOAD_CUT_DEADLINE);
     }
 }
 
@@ -596,7 +634,7 @@ static call_end finish_call(transfer *state, hop *current, BOOL called, DWORD *e
         *error = GetLastError();
         return CALL_FAILED;
     }
-    wait_end end = wait_for(&current->io, state, current->deadline);
+    wait_end end = wait_for(&current->io, state, current->deadline, current->connect_deadline);
     if (end != WAIT_COMPLETED) {
         settle_wait(state, end);
         return CALL_ENDED;
@@ -644,9 +682,11 @@ static int send_and_receive(transfer *state, hop *current) {
     DWORD length = (DWORD)request->body_length;
     int has_headers = current->io.headers[0] != 0;
     DWORD error = ERROR_SUCCESS;
+    current->connect_deadline = GetTickCount64() + download_connect_milliseconds(request);
     BOOL called = WinHttpSendRequest(current->handle, has_headers ? current->io.headers : WINHTTP_NO_ADDITIONAL_HEADERS,
                                      has_headers ? (DWORD)-1L : 0, data, length, length, (DWORD_PTR)&current->io);
     call_end sent = finish_call(state, current, called, &error);
+    current->connect_deadline = 0;
     if (sent == CALL_DONE) {
         sent = finish_call(state, current, WinHttpReceiveResponse(current->handle, NULL), &error);
     }
@@ -844,7 +884,8 @@ static int open_handles(const download_request *request, hop *current, winhttp_h
     }
     current->io.callback_set =
         WinHttpSetStatusCallback(handles->request, on_status,
-                                 WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_HANDLES,
+                                 WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_HANDLES |
+                                     WINHTTP_CALLBACK_FLAG_SEND_REQUEST,
                                  0) != WINHTTP_INVALID_STATUS_CALLBACK;
     if (!current->io.callback_set || !disable_redirects(handles->request) ||
         !resolve_as_told(handles->request)) {

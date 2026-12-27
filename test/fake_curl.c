@@ -15,7 +15,8 @@
  * macOS ships does over HTTP/2, where the libcurl of Linux distributions reports CURLE_WRITE_ERROR (23). A url ending
  * in "/refused" answers 401 with a declared body; any other answers 200 with an undeclared one. A url ending in
  * "/resolved-elsewhere" or "/resolved-here" first asks the caller's socket function for a socket to 192.0.2.7 or to
- * 127.0.0.1, as a libcurl whose resolver answered that address does, and fails to connect when it gives none.
+ * 127.0.0.1, as a libcurl whose resolver answered that address does, and fails to connect when it gives none. One of a
+ * version before 7.55 knows no CURLOPT_SOCKS5_AUTH.
  */
 
 typedef size_t (*data_function)(char *, size_t, size_t, void *);
@@ -48,8 +49,10 @@ typedef struct curl_slist {
 } curl_slist;
 
 enum { OPTION_WRITEDATA = 10001, OPTION_URL = 10002, OPTION_HEADERDATA = 10029, OPTION_WRITEFUNCTION = 20011,
-       OPTION_HEADERFUNCTION = 20079, OPTION_OPENSOCKETDATA = 10164, OPTION_OPENSOCKETFUNCTION = 20163 };
-enum { COULD_NOT_CONNECT = 7, RECEIVE_ERROR = 56, UNKNOWN_INFO = 43 };
+       OPTION_HEADERFUNCTION = 20079, OPTION_OPENSOCKETDATA = 10164, OPTION_OPENSOCKETFUNCTION = 20163,
+       OPTION_SOCKS5_AUTH = 267 };
+enum { FIRST_WITH_SOCKS5_AUTH = 0x073700 };
+enum { UNKNOWN_OPTION = 48, COULD_NOT_CONNECT = 7, RECEIVE_ERROR = 56, UNKNOWN_INFO = 43 };
 
 int curl_global_init(long flags) {
     (void)flags;
@@ -60,8 +63,41 @@ void *curl_easy_init(void) {
     return calloc(1, sizeof(fake_handle));
 }
 
+typedef enum { CURLVERSION_FIRST = 0 } CURLversion;
+
+typedef struct curl_version_info_data {
+    CURLversion age;
+    const char *version;
+    unsigned int version_num;
+} curl_version_info_data;
+
+/** Reports the version DOWNLOAD_FAKE_CURL_VERSION names as major.minor.patch, 8.5.0 when it is not set. */
+curl_version_info_data *curl_version_info(CURLversion age) {
+    static char text[32];
+    static curl_version_info_data info;
+    const char *named = getenv("DOWNLOAD_FAKE_CURL_VERSION");
+    unsigned major = 8;
+    unsigned minor = 5;
+    unsigned patch = 0;
+    (void)age;
+    if (named != NULL) {
+        char *end = NULL;
+        major = (unsigned)strtoul(named, &end, 10);
+        minor = end != NULL && *end == '.' ? (unsigned)strtoul(end + 1, &end, 10) : 0;
+        patch = end != NULL && *end == '.' ? (unsigned)strtoul(end + 1, &end, 10) : 0;
+    }
+    snprintf(text, sizeof text, "%u.%u.%u", major, minor, patch);
+    info.age = CURLVERSION_FIRST;
+    info.version = text;
+    info.version_num = (major << 16) | (minor << 8) | patch;
+    return &info;
+}
+
 int curl_easy_setopt(void *curl, int option, ...) {
     fake_handle *handle = curl;
+    if (option == OPTION_SOCKS5_AUTH && curl_version_info(CURLVERSION_FIRST)->version_num < FIRST_WITH_SOCKS5_AUTH) {
+        return UNKNOWN_OPTION;
+    }
     va_list arguments;
     va_start(arguments, option);
     if (option == OPTION_URL) {
@@ -136,36 +172,6 @@ int curl_easy_perform(void *curl) {
         return RECEIVE_ERROR;
     }
     return handle->body_function(body, 1, 5, handle->body_data) == 5 ? 0 : RECEIVE_ERROR;
-}
-
-typedef enum { CURLVERSION_FIRST = 0 } CURLversion;
-
-typedef struct curl_version_info_data {
-    CURLversion age;
-    const char *version;
-    unsigned int version_num;
-} curl_version_info_data;
-
-/** Reports the version DOWNLOAD_FAKE_CURL_VERSION names as major.minor.patch, 8.5.0 when it is not set. */
-curl_version_info_data *curl_version_info(CURLversion age) {
-    static char text[32];
-    static curl_version_info_data info;
-    const char *named = getenv("DOWNLOAD_FAKE_CURL_VERSION");
-    unsigned major = 8;
-    unsigned minor = 5;
-    unsigned patch = 0;
-    (void)age;
-    if (named != NULL) {
-        char *end = NULL;
-        major = (unsigned)strtoul(named, &end, 10);
-        minor = end != NULL && *end == '.' ? (unsigned)strtoul(end + 1, &end, 10) : 0;
-        patch = end != NULL && *end == '.' ? (unsigned)strtoul(end + 1, &end, 10) : 0;
-    }
-    snprintf(text, sizeof text, "%u.%u.%u", major, minor, patch);
-    info.age = CURLVERSION_FIRST;
-    info.version = text;
-    info.version_num = (major << 16) | (minor << 8) | patch;
-    return &info;
 }
 
 void curl_easy_cleanup(void *curl) {

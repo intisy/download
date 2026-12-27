@@ -73,8 +73,7 @@ enum {
     CURLE_COULDNT_RESOLVE_PROXY = 5,
     CURLE_COULDNT_RESOLVE_HOST = 6,
     CURLE_PARTIAL_FILE = 18,
-    CURLE_OPERATION_TIMEDOUT = 28,
-    CURLE_UNKNOWN_OPTION = 48
+    CURLE_OPERATION_TIMEDOUT = 28
 };
 
 typedef struct curl_slist {
@@ -413,13 +412,21 @@ int download_transport_takes_proxy(const char *scheme) {
 }
 
 /**
- * Keeps a SOCKS5 proxy from being offered the user's own Kerberos sign-in, which libcurl offers unasked.
+ * Keeps a SOCKS5 proxy from being offered the user's own Kerberos sign-in, which libcurl offers unasked; 0 when this
+ * libcurl cannot be kept from it.
  *
  * @implNote The option came with 7.55.0, so the one older version taken, 7.54, does not know it.
  */
-static int offer_given_credentials_alone(const curl_api *api, curl_handle *curl) {
-    int code = api->easy_setopt(curl, CURLOPT_SOCKS5_AUTH, (long)CURLAUTH_BASIC);
-    return code == CURLE_OK || code == CURLE_UNKNOWN_OPTION;
+static int withhold_own_sign_in(const curl_api *api, curl_handle *curl, const hop_proxy *proxy) {
+    return proxy->way != PROXY_NAMED || strncmp(proxy->scheme, "socks5", strlen("socks5")) != 0 ||
+           api->easy_setopt(curl, CURLOPT_SOCKS5_AUTH, (long)CURLAUTH_BASIC) == CURLE_OK;
+}
+
+static void refuse_own_sign_in(const transfer *state, const hop_proxy *proxy) {
+    download_refuse(state->answer,
+                    "upgrade libcurl to 7.55 or later, or set the variable to a proxy that is not socks5",
+                    "%s names a %s proxy, which this libcurl would offer your own sign-in, so %s was not sent",
+                    proxy->variable, proxy->scheme, state->shown_url);
 }
 
 /**
@@ -435,7 +442,7 @@ static int configure_proxy(const curl_api *api, curl_handle *curl, const hop_pro
     snprintf(url, sizeof url, "%s://%s:%u", proxy->scheme, proxy->host, proxy->port);
     int set = api->easy_setopt(curl, CURLOPT_PROXY, url) == CURLE_OK &&
               api->easy_setopt(curl, CURLOPT_HTTPPROXYTUNNEL, 1L) == CURLE_OK &&
-              api->easy_setopt(curl, CURLOPT_NOPROXY, "") == CURLE_OK && offer_given_credentials_alone(api, curl);
+              api->easy_setopt(curl, CURLOPT_NOPROXY, "") == CURLE_OK;
     if (set && proxy->user != NULL) {
         set = api->easy_setopt(curl, CURLOPT_PROXYUSERNAME, proxy->user) == CURLE_OK &&
               api->easy_setopt(curl, CURLOPT_PROXYPASSWORD, proxy->password) == CURLE_OK &&
@@ -616,6 +623,8 @@ static hop_outcome perform_hop_through(const curl_api *api, hop *current, unsign
     curl_slist *headers = request_headers(api, current, &built);
     if (!built) {
         download_out_of_memory(current->state->answer);
+    } else if (!withhold_own_sign_in(api, curl, current->proxy)) {
+        refuse_own_sign_in(current->state, current->proxy);
     } else if (!configure(api, curl, current, headers, error_buffer, started)) {
         download_refuse(current->state->answer, OLD_LIBCURL_FIX, "libcurl refused the options for %s",
                         current->state->shown_url);

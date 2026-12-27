@@ -32,9 +32,16 @@ download_test(origin_test download)
 download_test(transport_test download_test_hooks http_fixture.c)
 if(NOT WIN32)
     add_library(fake_curl MODULE fake_curl.c)
-    add_dependencies(transport_test fake_curl)
-    target_compile_definitions(transport_test PRIVATE DOWNLOAD_FAKE_CURL="$<TARGET_FILE:fake_curl>")
 endif()
+
+function(download_give_fake_curl name)
+    if(NOT WIN32)
+        add_dependencies(${name} fake_curl)
+        target_compile_definitions(${name} PRIVATE DOWNLOAD_FAKE_CURL="$<TARGET_FILE:fake_curl>")
+    endif()
+endfunction()
+
+download_give_fake_curl(transport_test)
 
 download_test(stream_test download_test_hooks http_fixture.c)
 
@@ -45,6 +52,7 @@ download_test(proxy_test download http_fixture.c)
 download_test(plain_proxy_test download_test_hooks http_fixture.c)
 
 download_test(environment_proxy_test download_test_hooks http_fixture.c)
+download_give_fake_curl(environment_proxy_test)
 
 if(WIN32)
     download_test(system_proxy_test download_test_hooks http_fixture.c)

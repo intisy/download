@@ -814,8 +814,9 @@ static void a_linux_without_libcurl_is_refused_naming_the_package(void) {
 #define LATEST_CONNECT_END_MILLISECONDS 1500u
 
 /** How long a fetch of `url`, which never connects, took to end as CONNECT. */
-static unsigned long long time_to_the_connect_deadline(const char *url) {
+static unsigned long long time_to_the_connect_deadline(const char *url, const char *proxy) {
     download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, 16);
+    request.proxy = proxy;
     request.connect_milliseconds = CONNECT_MILLISECONDS;
     download_answer answer = empty_answer();
     unsigned long long started = http_now_milliseconds();
@@ -833,10 +834,10 @@ static unsigned long long time_to_the_connect_deadline(const char *url) {
 }
 
 /** The best of three is judged: a busy PC delays one now and then, a deadline that is not kept delays them all. */
-static void expect_the_connect_deadline(const char *url) {
-    unsigned long long fastest = time_to_the_connect_deadline(url);
+static void expect_the_connect_deadline(const char *url, const char *proxy) {
+    unsigned long long fastest = time_to_the_connect_deadline(url, proxy);
     for (int attempt = 1; attempt < 3 && fastest > LATEST_CONNECT_END_MILLISECONDS; attempt++) {
-        unsigned long long took = time_to_the_connect_deadline(url);
+        unsigned long long took = time_to_the_connect_deadline(url, proxy);
         fastest = took < fastest ? took : fastest;
     }
     CHECK(fastest <= LATEST_CONNECT_END_MILLISECONDS);
@@ -852,13 +853,30 @@ static void a_connection_ends_by_the_connect_deadline(void) {
     }
     unsigned port = (unsigned)http_fixture_port(silent);
     snprintf(url, sizeof url, "https://127.0.0.1:%u/file", port);
-    expect_the_connect_deadline(url);
+    expect_the_connect_deadline(url, NULL);
     free(http_fixture_stop(silent));
     http_fixture_free(silent);
 #if defined(_WIN32)
     snprintf(url, sizeof url, "http://localhost:%u/file", port);
-    expect_the_connect_deadline(url);
+    expect_the_connect_deadline(url, NULL);
 #endif
+}
+
+/** The whole way to the host is the connection, so a proxy that is reached and then says nothing is none yet. */
+static void a_silent_proxy_ends_by_the_connect_deadline(http_proxy_mode mode, const char *first_bytes) {
+    char name[64];
+    size_t length;
+    http_fixture *proxy = http_fixture_start_proxy(mode, NULL);
+    CHECK(proxy != NULL);
+    if (proxy == NULL) {
+        return;
+    }
+    snprintf(name, sizeof name, "http://127.0.0.1:%u", (unsigned)http_fixture_port(proxy));
+    expect_the_connect_deadline("https://target.invalid/file", name);
+    free(http_fixture_stop(proxy));
+    const unsigned char *bytes = http_fixture_tunnel_bytes(proxy, &length);
+    CHECK(length >= strlen(first_bytes) && memcmp(bytes, first_bytes, strlen(first_bytes)) == 0);
+    http_fixture_free(proxy);
 }
 
 static void the_connect_deadline_ends_no_transfer_that_connected(void) {
@@ -887,6 +905,8 @@ int main(void) {
     authorization_is_not_sent_after_a_redirect_to_another_port();
     run_timed("a_fetch_never_outlives_its_deadline", a_fetch_never_outlives_its_deadline, NULL);
     a_connection_ends_by_the_connect_deadline();
+    a_silent_proxy_ends_by_the_connect_deadline(HTTP_PROXY_KEEPS_SILENT, "CONNECT target.invalid:443 ");
+    a_silent_proxy_ends_by_the_connect_deadline(HTTP_PROXY_OPENS_A_SILENT_TUNNEL, "\x16\x03");
     the_connect_deadline_ends_no_transfer_that_connected();
     post_sends_its_body_and_type();
     a_write_is_never_redirected_to_the_same_host_or_another();

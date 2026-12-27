@@ -41,6 +41,8 @@ typedef enum http_proxy_mode {
     HTTP_PROXY_RECORDS_TUNNEL,
     HTTP_PROXY_WANTS_CREDENTIALS,
     HTTP_PROXY_WANTS_SIGN_IN,
+    HTTP_PROXY_KEEPS_SILENT,
+    HTTP_PROXY_OPENS_A_SILENT_TUNNEL,
     HTTP_PROXY_RELAYS,
     HTTP_PROXY_CARRIES
 } http_proxy_mode;
@@ -66,8 +68,10 @@ http_fixture *http_fixture_start_ipv6(const http_route *routes, size_t count);
  * A loopback proxy recording every request head. REFUSES answers 502. RECORDS_TUNNEL answers 200 and then records
  * the raw bytes the client sends into the tunnel. WANTS_CREDENTIALS answers 407 to a CONNECT without the
  * Proxy-Authorization `expected` names and records like RECORDS_TUNNEL one that carries it. WANTS_SIGN_IN answers every
- * CONNECT 407 asking for NTLM or Negotiate. RELAYS opens the tunnel
- * to the host the CONNECT names and relays both ways, recording what the client sent. CARRIES carries every request to
+ * CONNECT 407 asking for NTLM or Negotiate. KEEPS_SILENT answers nothing and records as tunnel bytes whatever comes,
+ * of any protocol; OPENS_A_SILENT_TUNNEL answers 200 first. Both hold the connection until the client goes. RELAYS
+ * opens the tunnel to the host the CONNECT names and relays both ways, recording what the client sent. CARRIES carries
+ * every request to
  * the authority `expected` names, `host:port`, whatever host it names: a CONNECT tunnelled there as RELAYS tunnels one,
  * and an absolute-form request, as a client sends plain http to a proxy, forwarded there in origin form.
  */

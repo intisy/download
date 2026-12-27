@@ -26,8 +26,6 @@
 #define LATE_IDLE_MILLISECONDS 400u
 #define LATE_PAUSE_MILLISECONDS 800u
 #define STOP_ROUNDS 40u
-#define MOST_ATTEMPTS 5u
-#define MOST_LATENESS_MILLISECONDS 250u
 
 static const char *const parts[] = {"data: one\n\n", "data: two\n\n", "data: three\n\n", NULL};
 static const char *const stalled_parts[] = {"data: first\n\n", "data: never\n\n", NULL};
@@ -64,7 +62,7 @@ static download_verdict hear_head(void *context, long status, const char *const 
 }
 
 static void fetch_nested(heard *listener) {
-    download_request request = request_for(listener->nested_url, 5000);
+    download_request request = request_for(listener->nested_url, NOT_TIMED_MILLISECONDS);
     request.cancel = listener->nested_token;
     download_answer answer = empty_answer();
     download_stream stream = {sizeof stream, NULL, NULL, NULL, NULL};
@@ -143,17 +141,17 @@ static void chunks_reach_the_sink_as_they_arrive(unsigned short port) {
 
 static void a_sink_answering_stop_ends_the_transfer(unsigned short port) {
     char url[128];
-    path_url(url, sizeof url, port, "/stalled");
+    path_url(url, sizeof url, port, "/held");
     download_request request = request_for(url, 0);
-    request.idle_milliseconds = LONG_STALL_MILLISECONDS * 2;
+    request.idle_milliseconds = NOT_TIMED_MILLISECONDS * 2;
     heard listener;
     memset(&listener, 0, sizeof listener);
     listener.stop_after_first = 1;
     unsigned long long started = http_now_milliseconds();
     download_answer answer = stream_into(&listener, &request);
     unsigned long long elapsed = http_now_milliseconds() - started;
-    CHECK(answer.outcome == DOWNLOAD_STOPPED_BY_SINK);
-    CHECK(listener.calls == 1 && listener.ends == 1 && listener.end_outcome == DOWNLOAD_STOPPED_BY_SINK);
+    CHECK_AT_ONCE(answer.outcome == DOWNLOAD_STOPPED_BY_SINK);
+    CHECK_AT_ONCE(listener.calls == 1 && listener.ends == 1 && listener.end_outcome == DOWNLOAD_STOPPED_BY_SINK);
     CHECK(elapsed < LONG_STALL_MILLISECONDS);
     download_answer_release(&answer);
 }
@@ -171,14 +169,14 @@ static void stop_later(void *argument) {
 
 static void a_token_stops_the_transfer_from_another_thread(unsigned short port) {
     char url[128];
-    path_url(url, sizeof url, port, "/stalled");
+    path_url(url, sizeof url, port, "/held");
     download_cancel *token = download_cancel_create();
     CHECK(token != NULL);
     if (token == NULL) {
         return;
     }
     download_request request = request_for(url, 0);
-    request.idle_milliseconds = LONG_STALL_MILLISECONDS * 2;
+    request.idle_milliseconds = NOT_TIMED_MILLISECONDS * 2;
     request.cancel = token;
     delayed_stop stop = {token, 500};
     test_thread_start start = {stop_later, &stop};
@@ -193,12 +191,12 @@ static void a_token_stops_the_transfer_from_another_thread(unsigned short port) 
     if (elapsed >= stop.delay + MARGIN_MILLISECONDS) {
         fprintf(stderr, "a stop after %u ms ended the transfer after %llu ms\n", stop.delay, elapsed);
     }
-    CHECK(answer.outcome == DOWNLOAD_CANCELLED);
-    CHECK(listener.ends == 1 && listener.end_outcome == DOWNLOAD_CANCELLED);
+    CHECK_AT_ONCE(answer.outcome == DOWNLOAD_CANCELLED);
+    CHECK_AT_ONCE(listener.ends == 1 && listener.end_outcome == DOWNLOAD_CANCELLED);
     CHECK(elapsed < stop.delay + MARGIN_MILLISECONDS);
     download_answer_release(&answer);
     answer = stream_into(&listener, &request);
-    CHECK(answer.outcome == DOWNLOAD_CANCELLED);
+    CHECK_AT_ONCE(answer.outcome == DOWNLOAD_CANCELLED);
     download_answer_release(&answer);
     download_cancel_release(token);
 }
@@ -210,7 +208,7 @@ static void a_token_stops_the_transfer_from_another_thread(unsigned short port) 
  */
 static void many_stops_at_every_moment_each_end_their_transfer(unsigned short port) {
     char url[128];
-    path_url(url, sizeof url, port, "/stalled");
+    path_url(url, sizeof url, port, "/held");
     unsigned worst = 0;
     for (unsigned round = 0; round < STOP_ROUNDS; round++) {
         download_cancel *token = download_cancel_create();
@@ -219,7 +217,7 @@ static void many_stops_at_every_moment_each_end_their_transfer(unsigned short po
             return;
         }
         download_request request = request_for(url, 0);
-        request.idle_milliseconds = LONG_STALL_MILLISECONDS * 2;
+        request.idle_milliseconds = NOT_TIMED_MILLISECONDS * 2;
         request.cancel = token;
         delayed_stop stop = {token, (round * 7u) % 60u};
         test_thread_start start = {stop_later, &stop};
@@ -235,8 +233,8 @@ static void many_stops_at_every_moment_each_end_their_transfer(unsigned short po
         if (answer.outcome != DOWNLOAD_CANCELLED || listener.ends != 1) {
             fprintf(stderr, "round %u, stopped after %u ms: outcome %d, %d ends: %s\n", round, stop.delay,
                     (int)answer.outcome, listener.ends, answer.detail);
-            check_failures++;
         }
+        CHECK_AT_ONCE(answer.outcome == DOWNLOAD_CANCELLED && listener.ends == 1);
         download_answer_release(&answer);
         download_cancel_release(token);
     }
@@ -256,7 +254,7 @@ static void a_token_in_use_is_refused_to_a_second_transfer(unsigned short port) 
     if (token == NULL) {
         return;
     }
-    download_request request = request_for(url, 10000);
+    download_request request = request_for(url, NOT_TIMED_MILLISECONDS);
     request.cancel = token;
     heard listener;
     memset(&listener, 0, sizeof listener);
@@ -343,7 +341,7 @@ static void trailers_are_not_read_as_the_head(unsigned short port) {
     char url[128];
     path_url(url, sizeof url, port, "/trailed");
     static const char *const names[] = {"X-Asked", NULL};
-    download_request request = request_for(url, 5000);
+    download_request request = request_for(url, NOT_TIMED_MILLISECONDS);
     request.response_header_names = names;
     heard listener;
     memset(&listener, 0, sizeof listener);
@@ -362,7 +360,7 @@ static void trailers_are_not_read_as_the_head(unsigned short port) {
 static void a_status_body_is_streamed_too(unsigned short port) {
     char url[128];
     path_url(url, sizeof url, port, "/busy");
-    download_request request = request_for(url, 5000);
+    download_request request = request_for(url, NOT_TIMED_MILLISECONDS);
     heard listener;
     memset(&listener, 0, sizeof listener);
     download_answer answer = stream_into(&listener, &request);
@@ -375,7 +373,7 @@ static void a_status_body_is_streamed_too(unsigned short port) {
 static void a_declared_length_past_the_limit_is_refused_before_reading(unsigned short port) {
     char url[128];
     path_url(url, sizeof url, port, "/large");
-    download_request request = limited_request_for(url, 5000, 1000);
+    download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, 1000);
     heard listener;
     memset(&listener, 0, sizeof listener);
     download_answer answer = stream_into(&listener, &request);
@@ -388,7 +386,7 @@ static void a_declared_length_past_the_limit_is_refused_before_reading(unsigned 
 static void an_undeclared_body_past_the_limit_is_stopped_at_it(unsigned short port) {
     char url[128];
     path_url(url, sizeof url, port, "/undeclared");
-    download_request request = limited_request_for(url, 5000, 1000);
+    download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, 1000);
     heard listener;
     memset(&listener, 0, sizeof listener);
     download_answer answer = stream_into(&listener, &request);
@@ -403,6 +401,7 @@ static const http_route routes[] = {
     {"/events", 200, "Content-Type: text/event-stream\r\n", NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL,
      PART_PAUSE_MILLISECONDS, 0, parts, NULL},
     {"/stalled", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, LONG_STALL_MILLISECONDS, 0, stalled_parts, NULL},
+    {"/held", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, NOT_TIMED_MILLISECONDS, 0, stalled_parts, NULL},
     {"/steady", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, STEADY_PAUSE_MILLISECONDS, 0, steady_parts, NULL},
     {"/late", 200, NULL, NULL, 0, HTTP_ROUTE_CHUNKED, NULL, NULL, LATE_PAUSE_MILLISECONDS, 0, late_parts, NULL},
     {"/busy", 503, NULL, "{\"error\":\"busy\"}", 16, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL},
@@ -439,45 +438,37 @@ static void load_the_stack(unsigned short port) {
     download_answer_release(&answer);
 }
 
-/**
- * Runs one test, and again when it failed while this PC let threads wake late: what the test timed was then the PC. A
- * failure on a PC that kept up counts at once, and so does the last attempt's.
- */
-static void run_alone(void (*test)(unsigned short port)) {
-    int failures = check_failures;
-    for (unsigned attempt = 1; attempt <= MOST_ATTEMPTS; attempt++) {
-        lateness_watch watch;
-        check_failures = failures;
-        lateness_start(&watch);
-        run_once(test);
-        unsigned late = lateness_stop(&watch);
-        if (check_failures == failures) {
-            return;
-        }
-        fprintf(stderr, "attempt %u failed while a thread woke %u ms late\n", attempt, late);
-        if (late < MOST_LATENESS_MILLISECONDS) {
-            return;
-        }
-    }
+typedef struct server_test {
+    void (*test)(unsigned short port);
+} server_test;
+
+static void run_server_test(void *context) {
+    run_once(((server_test *)context)->test);
 }
+
+#define RUN_TIMED(name)                         \
+    do {                                        \
+        server_test one = {name};               \
+        run_timed(#name, run_server_test, &one); \
+    } while (0)
 
 int main(void) {
     memset(large, 'x', sizeof large);
     download_allow_plain_http(1);
     run_once(load_the_stack);
-    run_alone(chunks_reach_the_sink_as_they_arrive);
-    run_alone(a_sink_answering_stop_ends_the_transfer);
-    run_alone(a_token_stops_the_transfer_from_another_thread);
-    run_alone(a_token_in_use_is_refused_to_a_second_transfer);
-    run_alone(many_stops_at_every_moment_each_end_their_transfer);
-    run_alone(an_idle_stream_is_cut);
-    run_alone(a_stream_that_keeps_sending_outlives_its_idle_deadline);
+    RUN_TIMED(chunks_reach_the_sink_as_they_arrive);
+    RUN_TIMED(a_sink_answering_stop_ends_the_transfer);
+    RUN_TIMED(a_token_stops_the_transfer_from_another_thread);
+    run_once(a_token_in_use_is_refused_to_a_second_transfer);
+    RUN_TIMED(many_stops_at_every_moment_each_end_their_transfer);
+    RUN_TIMED(an_idle_stream_is_cut);
+    RUN_TIMED(a_stream_that_keeps_sending_outlives_its_idle_deadline);
 #if defined(_WIN32)
-    run_alone(a_part_that_came_before_the_thread_woke_is_taken);
+    run_once(a_part_that_came_before_the_thread_woke_is_taken);
 #endif
-    run_alone(a_status_body_is_streamed_too);
-    run_alone(trailers_are_not_read_as_the_head);
-    run_alone(a_declared_length_past_the_limit_is_refused_before_reading);
-    run_alone(an_undeclared_body_past_the_limit_is_stopped_at_it);
+    run_once(a_status_body_is_streamed_too);
+    run_once(trailers_are_not_read_as_the_head);
+    run_once(a_declared_length_past_the_limit_is_refused_before_reading);
+    run_once(an_undeclared_body_past_the_limit_is_stopped_at_it);
     return check_summary("stream_test");
 }

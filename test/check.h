@@ -6,6 +6,9 @@
 
 static int check_failures = 0;
 
+/** How often a test ran again although it had failed; a passing run says so too. */
+static int check_repeats = 0;
+
 #define CHECK(condition)                                                                  \
     do {                                                                                  \
         if (!(condition)) {                                                               \
@@ -25,6 +28,9 @@ static inline int check_text(const char *actual, const char *expected, const cha
 }
 
 static inline int check_summary(const char *suite) {
+    if (check_repeats > 0) {
+        printf("%s: %d failed attempts were repeated, see above\n", suite, check_repeats);
+    }
     if (check_failures == 0) {
         printf("%s: all checks passed\n", suite);
         return 0;

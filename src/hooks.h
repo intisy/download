@@ -55,6 +55,9 @@ void download_windows_wake_late(int late);
 
 #include <wchar.h>
 
+/** Makes WinHTTP seem to refuse to go over to IPv4 early, as an older Windows does; 0 restores it. */
+void download_windows_refuse_fast_fallback(int refused);
+
 /**
  * Makes WinHTTP seem to refuse the first `count` options that withhold the Windows user's sign-in, as an older Windows
  * may refuse the first; 0 restores them.

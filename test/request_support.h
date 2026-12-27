@@ -6,6 +6,9 @@
 
 #include "download/fetch.h"
 
+/** The deadline of a request whose test is not about time: long enough for any PC, so it ends only one that hangs. */
+#define NOT_TIMED_MILLISECONDS 60000u
+
 static inline download_request request_for(const char *url, unsigned deadline_milliseconds) {
     download_request request;
     memset(&request, 0, sizeof request);

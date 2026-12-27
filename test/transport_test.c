@@ -12,6 +12,7 @@
 #include "download/fetch.h"
 #include "hooks.h"
 #include "http_fixture.h"
+#include "lateness.h"
 #include "request_support.h"
 
 #if defined(_WIN32)
@@ -24,6 +25,9 @@
 #define LAST_MODIFIED "Wed, 21 Oct 2015 07:28:00 GMT"
 #define SECRET "token s3cr3t-value"
 #define DEADLINE_MARGIN_MILLISECONDS 1500u
+#define LOCALHOST_WAIT_MILLISECONDS 1000u
+#define LOCALHOST_DEADLINE_MILLISECONDS 60000u
+#define LOCALHOST_ROUNDS 3u
 #define WRITE_BODY "{\"name\":\"renamed\"}"
 
 static char body[BODY_LENGTH];
@@ -45,7 +49,7 @@ static download_answer fetch(const char *url, const char *authorization, unsigne
 static void a_200_is_received_with_its_validators_and_hash(unsigned short port) {
     char url[128];
     url_of(url, sizeof url, "127.0.0.1", port, "/file");
-    download_answer answer = fetch(url, NULL, 5000, BODY_LENGTH);
+    download_answer answer = fetch(url, NULL, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
     CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.status == 200);
     CHECK(answer.bytes == BODY_LENGTH && answer.body != NULL && memcmp(answer.body, body, BODY_LENGTH) == 0);
     download_sha256 expected;
@@ -62,7 +66,7 @@ static void a_200_is_received_with_its_validators_and_hash(unsigned short port) 
 static void a_matching_validator_answers_not_modified(unsigned short port) {
     char url[128];
     url_of(url, sizeof url, "127.0.0.1", port, "/file");
-    download_request request = limited_request_for(url, 5000, BODY_LENGTH);
+    download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
     request.etag = ETAG;
     download_answer answer = empty_answer();
     download_fetch_into_memory(&request, &answer);
@@ -73,7 +77,7 @@ static void a_matching_validator_answers_not_modified(unsigned short port) {
 static void another_status_is_answered_as_status(unsigned short port) {
     char url[128];
     url_of(url, sizeof url, "127.0.0.1", port, "/missing");
-    download_answer answer = fetch(url, NULL, 5000, BODY_LENGTH);
+    download_answer answer = fetch(url, NULL, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
     CHECK(answer.outcome == DOWNLOAD_STATUS && answer.status == 404 && answer.body == NULL);
     download_answer_release(&answer);
 }
@@ -81,13 +85,14 @@ static void another_status_is_answered_as_status(unsigned short port) {
 static void a_body_cut_off_answers_its_declared_length(unsigned short port) {
     char url[128];
     url_of(url, sizeof url, "127.0.0.1", port, "/cut");
-    download_answer answer = fetch(url, NULL, 5000, BODY_LENGTH);
+    download_answer answer = fetch(url, NULL, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
     CHECK(answer.outcome == DOWNLOAD_CUT_OFF && answer.cut == DOWNLOAD_CUT_SHORT);
     CHECK(answer.declared_known && answer.declared == 1000 && answer.body == NULL);
     download_answer_release(&answer);
 }
 
-static void a_deadline_answers_cut_off_not_refused(unsigned short port) {
+static void a_deadline_answers_cut_off_not_refused(void *context) {
+    unsigned short port = *(unsigned short *)context;
     char url[128];
     url_of(url, sizeof url, "127.0.0.1", port, "/stall");
     download_answer answer = fetch(url, NULL, 300, BODY_LENGTH);
@@ -101,7 +106,7 @@ static void a_deadline_answers_cut_off_not_refused(unsigned short port) {
 static void a_body_over_the_limit_is_too_large(unsigned short port) {
     char url[128];
     url_of(url, sizeof url, "127.0.0.1", port, "/file");
-    download_answer answer = fetch(url, NULL, 5000, 100);
+    download_answer answer = fetch(url, NULL, NOT_TIMED_MILLISECONDS, 100);
     CHECK(answer.outcome == DOWNLOAD_TOO_LARGE && answer.body == NULL);
     download_answer_release(&answer);
 }
@@ -109,7 +114,7 @@ static void a_body_over_the_limit_is_too_large(unsigned short port) {
 static void a_request_smaller_than_its_first_shape_is_refused(unsigned short port) {
     char url[128];
     url_of(url, sizeof url, "127.0.0.1", port, "/file");
-    download_request request = limited_request_for(url, 5000, BODY_LENGTH);
+    download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
     request.size = sizeof(uint32_t);
     download_answer answer = empty_answer();
     download_fetch_into_memory(&request, &answer);
@@ -119,7 +124,7 @@ static void a_request_smaller_than_its_first_shape_is_refused(unsigned short por
 static void a_whole_fetch_without_a_limit_is_refused(unsigned short port) {
     char url[128];
     url_of(url, sizeof url, "127.0.0.1", port, "/file");
-    download_request request = request_for(url, 5000);
+    download_request request = request_for(url, NOT_TIMED_MILLISECONDS);
     download_answer answer = empty_answer();
     download_fetch_into_memory(&request, &answer);
     CHECK(answer.outcome == DOWNLOAD_REFUSED && strstr(answer.detail, "byte limit") != NULL);
@@ -138,7 +143,7 @@ static void asked_headers_are_answered_by_name_in_order(unsigned short port) {
     char url[128];
     url_of(url, sizeof url, "127.0.0.1", port, "/limits");
     static const char *const names[] = {"retry-after", "X-Absent", "X-RateLimit-Remaining", NULL};
-    download_request request = limited_request_for(url, 5000, BODY_LENGTH);
+    download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
     request.response_header_names = names;
     download_answer answer = empty_answer();
     download_fetch_into_memory(&request, &answer);
@@ -177,7 +182,7 @@ static void run_against_the_server(void) {
     a_whole_fetch_without_a_limit_is_refused(port);
     a_request_with_no_deadline_is_refused(port);
     asked_headers_are_answered_by_name_in_order(port);
-    a_deadline_answers_cut_off_not_refused(port);
+    run_timed("a_deadline_answers_cut_off_not_refused", a_deadline_answers_cut_off_not_refused, &port);
     free(http_fixture_stop(server));
     http_fixture_free(server);
 }
@@ -197,7 +202,7 @@ static void send_a_redirect_and_log(const char *location_host, int expects_autho
     unsigned short port = http_fixture_port(server);
     snprintf(extra, sizeof extra, "Location: http://%s:%u/target\r\n", location_host, (unsigned)port);
     url_of(url, sizeof url, "127.0.0.1", port, "/start");
-    download_answer answer = fetch(url, SECRET, 5000, BODY_LENGTH);
+    download_answer answer = fetch(url, SECRET, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
     CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.bytes == BODY_LENGTH);
     download_answer_release(&answer);
     char *log = http_fixture_stop(server);
@@ -238,7 +243,7 @@ static void authorization_is_not_sent_after_a_redirect_to_another_port(void) {
     }
     snprintf(extra, sizeof extra, "Location: http://127.0.0.1:%u/target\r\n", (unsigned)http_fixture_port(other));
     url_of(url, sizeof url, "127.0.0.1", http_fixture_port(server), "/start");
-    download_answer answer = fetch(url, SECRET, 5000, BODY_LENGTH);
+    download_answer answer = fetch(url, SECRET, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
     CHECK(answer.outcome == DOWNLOAD_RECEIVED);
     download_answer_release(&answer);
     char *first_log = http_fixture_stop(server);
@@ -265,7 +270,8 @@ static void fetch_ends_by_its_deadline(unsigned short port, const char *path) {
     download_answer_release(&answer);
 }
 
-static void a_fetch_never_outlives_its_deadline(void) {
+static void a_fetch_never_outlives_its_deadline(void *context) {
+    (void)context;
     const http_route silent[] = {{"/silent", 200, NULL, body, 64, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 2500, 0, NULL, NULL}};
     const http_route dripping[] = {{"/drip", 200, NULL, body, 64, HTTP_ROUTE_DRIP, NULL, NULL, 100, 0, NULL, NULL}};
     http_fixture *server = http_fixture_start(silent, 1);
@@ -285,7 +291,7 @@ static void a_fetch_never_outlives_its_deadline(void) {
 }
 
 static download_request write_request(const char *url, const char *method) {
-    download_request request = limited_request_for(url, 5000, BODY_LENGTH);
+    download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
     request.authorization = SECRET;
     request.method = method;
     request.body = (const uint8_t *)WRITE_BODY;
@@ -438,7 +444,7 @@ static void a_credential_in_header_lines_is_refused_unsent(void) {
     static const char *const no_colon[] = {"Accept text/plain", NULL};
     const char *const *cases[] = {authorization, proxy_authorization, cookie, no_colon};
     for (size_t index = 0; index < sizeof cases / sizeof cases[0]; index++) {
-        download_request request = limited_request_for(NULL, 5000, 16);
+        download_request request = limited_request_for(NULL, NOT_TIMED_MILLISECONDS, 16);
         request.header_lines = cases[index];
         CHECK(refused_unsent(&request, "/file"));
     }
@@ -448,10 +454,10 @@ static void a_deadline_past_the_largest_int_is_refused_unsent(void) {
     unsigned past = 0x80000000u;
     download_request deadline = limited_request_for(NULL, past, 16);
     CHECK(refused_unsent(&deadline, "/file"));
-    download_request idle = limited_request_for(NULL, 5000, 16);
+    download_request idle = limited_request_for(NULL, NOT_TIMED_MILLISECONDS, 16);
     idle.idle_milliseconds = past;
     CHECK(refused_unsent(&idle, "/file"));
-    download_request connect = limited_request_for(NULL, 5000, 16);
+    download_request connect = limited_request_for(NULL, NOT_TIMED_MILLISECONDS, 16);
     connect.connect_milliseconds = past;
     CHECK(refused_unsent(&connect, "/file"));
 }
@@ -460,7 +466,7 @@ static void a_url_holding_a_blank_or_a_control_character_is_refused_unsent(void)
     const char *tails[] = {"/file HTTP/1.1\r\nX-Injected: yes\r\nX-Pad: x", "/file\r\nX-Injected: yes",
                            "/file\nX-Injected: yes", "/file X-Injected", "/fi\tle", "/file\x7f"};
     for (size_t index = 0; index < sizeof tails / sizeof tails[0]; index++) {
-        download_request request = limited_request_for(NULL, 5000, 16);
+        download_request request = limited_request_for(NULL, NOT_TIMED_MILLISECONDS, 16);
         CHECK(refused_unsent(&request, tails[index]));
     }
 }
@@ -508,7 +514,7 @@ static char *redirect_with_secret_lines(const char *location_host) {
     unsigned short port = http_fixture_port(server);
     snprintf(extra, sizeof extra, "Location: http://%s:%u/target\r\n", location_host, (unsigned)port);
     url_of(url, sizeof url, "127.0.0.1", port, "/start");
-    download_request request = limited_request_for(url, 5000, 16);
+    download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, 16);
     request.secret_header_lines = secret;
     request.header_lines = shared;
     download_answer answer = send_request(&request);
@@ -546,7 +552,7 @@ static void a_request_sized_to_its_first_shape_is_served_and_read_no_further(voi
     }
     char url[128];
     url_of(url, sizeof url, "127.0.0.1", http_fixture_port(server), "/file");
-    download_request request = limited_request_for(url, 5000, 16);
+    download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, 16);
     request.size = (uint32_t)(offsetof(download_request, cancel) + sizeof request.cancel);
     memset(&request.secret_header_lines, 0xA5, sizeof request.secret_header_lines);
     download_answer answer = send_request(&request);
@@ -555,14 +561,14 @@ static void a_request_sized_to_its_first_shape_is_served_and_read_no_further(voi
     }
     CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.bytes == 2);
     download_answer_release(&answer);
-    download_request secrets_shape = limited_request_for(url, 5000, 16);
+    download_request secrets_shape = limited_request_for(url, NOT_TIMED_MILLISECONDS, 16);
     secrets_shape.size = (uint32_t)(offsetof(download_request, secret_header_lines) + sizeof(const char *const *));
     memset(&secrets_shape.hop_check, 0xA5, sizeof secrets_shape.hop_check);
     memset(&secrets_shape.hop_context, 0xA5, sizeof secrets_shape.hop_context);
     answer = send_request(&secrets_shape);
     CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.bytes == 2);
     download_answer_release(&answer);
-    download_request smaller = limited_request_for(url, 5000, 16);
+    download_request smaller = limited_request_for(url, NOT_TIMED_MILLISECONDS, 16);
     smaller.size = (uint32_t)offsetof(download_request, cancel);
     answer = send_request(&smaller);
     CHECK(answer.outcome == DOWNLOAD_REFUSED && strstr(answer.detail, "first shape") != NULL);
@@ -601,7 +607,7 @@ static char *redirect_with_hop_check(hop_record *record, download_outcome *outco
     unsigned short port = http_fixture_port(server);
     snprintf(extra, sizeof extra, "Location: http://localhost:%u/target\r\n", (unsigned)port);
     url_of(url, sizeof url, "127.0.0.1", port, "/start");
-    download_request request = limited_request_for(url, 5000, 16);
+    download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, 16);
     if (record != NULL) {
         request.hop_check = check_hop;
         request.hop_context = record;
@@ -645,7 +651,7 @@ static void header_lines_are_sent(void) {
     }
     url_of(url, sizeof url, "127.0.0.1", http_fixture_port(server), "/file");
     static const char *const lines[] = {"Accept: text/event-stream", "X-Caller: download-test", NULL};
-    download_request request = limited_request_for(url, 5000, 16);
+    download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, 16);
     request.header_lines = lines;
     download_answer answer = send_request(&request);
     CHECK(answer.outcome == DOWNLOAD_RECEIVED);
@@ -658,11 +664,53 @@ static void header_lines_are_sent(void) {
 }
 
 #if defined(_WIN32)
+/** The fastest of a few requests to localhost, in milliseconds: a loaded PC can slow one, never quicken it. */
+static unsigned long long fastest_from_localhost(http_fixture *server, const char *expected) {
+    char url[128];
+    unsigned long long fastest = LOCALHOST_DEADLINE_MILLISECONDS;
+    url_of(url, sizeof url, "localhost", http_fixture_port(server), "/file");
+    for (unsigned round = 0; round < LOCALHOST_ROUNDS; round++) {
+        unsigned long long started = http_now_milliseconds();
+        download_answer answer = fetch(url, NULL, LOCALHOST_DEADLINE_MILLISECONDS, BODY_LENGTH);
+        unsigned long long elapsed = http_now_milliseconds() - started;
+        CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.bytes == strlen(expected));
+        CHECK(answer.body != NULL && memcmp(answer.body, expected, strlen(expected)) == 0);
+        download_answer_release(&answer);
+        fastest = elapsed < fastest ? elapsed : fastest;
+    }
+    return fastest;
+}
+
+static void localhost_is_reached_on_either_loopback_without_a_wait(void) {
+    const http_route four[] = {{"/file", 200, NULL, "four", 4, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL}};
+    const http_route six[] = {{"/file", 200, NULL, "six", 3, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL}};
+    http_fixture *server = http_fixture_start(four, 1);
+    CHECK(server != NULL);
+    if (server != NULL) {
+        unsigned long long fastest = fastest_from_localhost(server, "four");
+        if (fastest >= LOCALHOST_WAIT_MILLISECONDS) {
+            fprintf(stderr, "a server on 127.0.0.1 alone was reached as localhost after %llu ms at best\n", fastest);
+        }
+        CHECK(fastest < LOCALHOST_WAIT_MILLISECONDS);
+        download_windows_refuse_fast_fallback(1);
+        fastest_from_localhost(server, "four");
+        download_windows_refuse_fast_fallback(0);
+        free(http_fixture_stop(server));
+        http_fixture_free(server);
+    }
+    server = http_fixture_start_ipv6(six, 1);
+    if (server != NULL) {
+        CHECK(fastest_from_localhost(server, "six") < LOCALHOST_WAIT_MILLISECONDS);
+        free(http_fixture_stop(server));
+        http_fixture_free(server);
+    }
+}
+
 static download_answer fetch_closed_at(unsigned short port, int point) {
     char url[128];
     url_of(url, sizeof url, "127.0.0.1", port, "/file");
     download_windows_close_at(point);
-    download_answer answer = fetch(url, NULL, 5000, BODY_LENGTH);
+    download_answer answer = fetch(url, NULL, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
     download_windows_close_at(0);
     return answer;
 }
@@ -704,10 +752,10 @@ static void libcurl_honours_https_proxy_and_no_proxy_when_none_is_named(void) {
     char proxy_url[64];
     snprintf(proxy_url, sizeof proxy_url, "http://127.0.0.1:%u", (unsigned)http_fixture_port(proxy));
     setenv("HTTPS_PROXY", proxy_url, 1);
-    download_answer through = fetch("https://catalog.invalid/index.json", NULL, 5000, BODY_LENGTH);
+    download_answer through = fetch("https://catalog.invalid/index.json", NULL, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
     CHECK(through.outcome == DOWNLOAD_REFUSED && strstr(through.detail, "502") != NULL);
     setenv("NO_PROXY", "catalog.invalid", 1);
-    download_answer past = fetch("https://catalog.invalid/index.json", NULL, 5000, BODY_LENGTH);
+    download_answer past = fetch("https://catalog.invalid/index.json", NULL, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
     CHECK(past.outcome == DOWNLOAD_REFUSED && past.host_unresolved);
     unsetenv("NO_PROXY");
     unsetenv("HTTPS_PROXY");
@@ -721,11 +769,11 @@ static void libcurl_honours_https_proxy_and_no_proxy_when_none_is_named(void) {
 
 static void a_stopped_transfer_is_settled_by_its_own_flag_whatever_libcurl_reports(void) {
     download_curl_use_library(DOWNLOAD_FAKE_CURL);
-    download_answer answer = fetch("https://forge.invalid/refused", NULL, 5000, BODY_LENGTH);
+    download_answer answer = fetch("https://forge.invalid/refused", NULL, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
     CHECK(answer.outcome == DOWNLOAD_STATUS);
     CHECK(answer.status == 401);
     download_answer_release(&answer);
-    answer = fetch("https://forge.invalid/large", NULL, 5000, 1);
+    answer = fetch("https://forge.invalid/large", NULL, NOT_TIMED_MILLISECONDS, 1);
     CHECK(answer.outcome == DOWNLOAD_TOO_LARGE);
     download_answer_release(&answer);
     download_request write = write_request("https://forge.invalid/refused", "PATCH");
@@ -740,16 +788,19 @@ static void a_stopped_transfer_is_settled_by_its_own_flag_whatever_libcurl_repor
 static void plain_http_is_sent_to_no_address_but_the_urls(void) {
     download_allow_plain_http(0);
     download_curl_use_library(DOWNLOAD_FAKE_CURL);
-    download_answer elsewhere = fetch("http://localhost:8080/resolved-elsewhere", NULL, 5000, BODY_LENGTH);
+    download_answer elsewhere = fetch("http://localhost:8080/resolved-elsewhere", NULL,
+                                      NOT_TIMED_MILLISECONDS, BODY_LENGTH);
     CHECK(elsewhere.outcome == DOWNLOAD_REFUSED);
-    download_answer here = fetch("http://localhost:8080/resolved-here", NULL, 5000, BODY_LENGTH);
+    download_answer here = fetch("http://localhost:8080/resolved-here", NULL, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
     CHECK(here.outcome == DOWNLOAD_RECEIVED);
-    download_request listed = limited_request_for("http://192.168.1.5:8080/resolved-elsewhere", 5000, BODY_LENGTH);
+    download_request listed = limited_request_for("http://192.168.1.5:8080/resolved-elsewhere",
+                                                  NOT_TIMED_MILLISECONDS, BODY_LENGTH);
     listed.user_listed = 1;
     download_answer other_address = send_request(&listed);
     CHECK(other_address.outcome == DOWNLOAD_REFUSED);
     download_answer_release(&other_address);
-    download_answer secure = fetch("https://forge.invalid/resolved-elsewhere", NULL, 5000, BODY_LENGTH);
+    download_answer secure = fetch("https://forge.invalid/resolved-elsewhere", NULL,
+                                   NOT_TIMED_MILLISECONDS, BODY_LENGTH);
     CHECK(secure.outcome == DOWNLOAD_RECEIVED);
     download_answer_release(&elsewhere);
     download_answer_release(&here);
@@ -761,7 +812,7 @@ static void plain_http_is_sent_to_no_address_but_the_urls(void) {
 static download_answer fetch_through_fake_curl(const char *version) {
     setenv("DOWNLOAD_FAKE_CURL_VERSION", version, 1);
     download_curl_use_library(DOWNLOAD_FAKE_CURL);
-    download_answer answer = fetch("https://forge.invalid/large", NULL, 5000, BODY_LENGTH);
+    download_answer answer = fetch("https://forge.invalid/large", NULL, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
     download_curl_use_library(NULL);
     unsetenv("DOWNLOAD_FAKE_CURL_VERSION");
     return answer;
@@ -782,7 +833,7 @@ static void a_libcurl_older_than_7_54_is_refused(void) {
 #if defined(__linux__)
 static void a_linux_without_libcurl_is_refused_naming_the_package(void) {
     download_curl_use_library("libdownload-no-such-curl.so.4");
-    download_answer answer = fetch("https://catalog.invalid/index.json", NULL, 5000, BODY_LENGTH);
+    download_answer answer = fetch("https://catalog.invalid/index.json", NULL, NOT_TIMED_MILLISECONDS, BODY_LENGTH);
     CHECK(answer.outcome == DOWNLOAD_REFUSED);
     check_text(answer.fix, "install the libcurl package (libcurl4 on Debian and Ubuntu)", "libcurl fix");
     download_curl_use_library(NULL);
@@ -800,7 +851,7 @@ int main(void) {
     authorization_is_not_sent_after_a_cross_host_redirect();
     authorization_follows_a_redirect_to_the_same_host();
     authorization_is_not_sent_after_a_redirect_to_another_port();
-    a_fetch_never_outlives_its_deadline();
+    run_timed("a_fetch_never_outlives_its_deadline", a_fetch_never_outlives_its_deadline, NULL);
     post_sends_its_body_and_type();
     a_write_is_never_redirected_to_the_same_host_or_another();
     an_unusable_method_body_or_header_is_refused_before_anything_is_sent();
@@ -814,6 +865,7 @@ int main(void) {
     a_request_sized_to_its_first_shape_is_served_and_read_no_further();
 #if defined(_WIN32)
     a_handle_the_deadline_closed_is_never_read_and_a_settled_answer_stands();
+    localhost_is_reached_on_either_loopback_without_a_wait();
 #else
     libcurl_honours_https_proxy_and_no_proxy_when_none_is_named();
     a_stopped_transfer_is_settled_by_its_own_flag_whatever_libcurl_reports();

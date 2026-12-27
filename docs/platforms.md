@@ -66,6 +66,31 @@ Windows is asked, and answered by the last row when it refuses. The same page sa
 named `localhost` or by its IP address, which is why HIGH is not the fallback. `system_proxy_test` holds each
 row, the refusals through a test hook.
 
+## localhost, when only 127.0.0.1 listens
+
+`localhost` is [::1] first and 127.0.0.1 second, and many local servers listen on 127.0.0.1 alone. Windows tries a
+closed port again for about two seconds before it reports it closed, so WinHTTP left to itself took that long for every
+connection. The session is therefore given `WINHTTP_OPTION_IPV6_FAST_FALLBACK`; on a request WinHTTP refuses it (12018).
+Each cell is five requests, measured 2026-12-27 on Windows 11 build 26300:
+
+| who listens | without the option | with it |
+|---|---|---|
+| 127.0.0.1 alone | 2031 to 2062 ms | 0 to 16 ms |
+| [::1] alone | 0 to 16 ms | 0 to 16 ms |
+| both, answered by [::1] | 0 to 16 ms | 0 to 16 ms |
+| neither, REFUSED | 4078 to 4109 ms | 4078 to 4094 ms |
+
+- **What it changes**, by Microsoft's
+  [option flags](https://learn.microsoft.com/en-us/windows/win32/winhttp/option-flags) page, read 2026-12-27: of a host
+  with both kinds of address the first IPv6 one gets 300 ms, then the first IPv4 one the whole connect timeout, then the
+  IPv6 one again with the whole timeout. This holds for every host, not for localhost alone. A closed port on this
+  machine was given up well before the 300 ms.
+- **The page names no Windows version for it.** A Windows that does not know the option refuses it, which is ignored:
+  the request connects as before (`transport_test`, the refusal through a test hook).
+- **libcurl does this by itself**: curl for Windows 8.23.0 connected in 2 ms and 8.19.0 in 204 to 208 ms, the delay it
+  gives IPv6 before it starts IPv4 beside it. On Linux and macOS there is no
+  such wait: all of `transport_test`, with its redirects to localhost, took 1.5 and 1.8 s there.
+
 ## Chunks arrive as they land
 
 WinHTTP's read loop asks `WinHttpQueryDataAvailable` and then reads only what is available, and libcurl's write

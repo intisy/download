@@ -25,5 +25,5 @@ The tests. Every rule of the design is a test against `http_fixture.c`, a loopba
 - [stream_test.c](../../../test/stream_test.c) - chunks as they arrive, a stop from the sink and from a token, the idle cut, and the limit on a stream
 - [system_proxy_test.c](../../../test/system_proxy_test.c) - on Windows, a system proxy's refusal of the tunnel answered as a refusal, not the target's status, plain http sent past it, and the Windows sign-in handed to it alone
 - [thread_support.h](../../../test/thread_support.h) - starting and joining a thread on both platforms
-- [transport_test.c](../../../test/transport_test.c) - the transport rules lifted from naula: validators, statuses, deadlines, redirects, writes, headers
+- [transport_test.c](../../../test/transport_test.c) - the transport rules lifted from naula: validators, statuses, deadlines, redirects, writes, headers; on Windows localhost reached without a wait
 <!-- end generated -->

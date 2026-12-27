@@ -25,6 +25,9 @@
 #define LAST_MODIFIED "Wed, 21 Oct 2015 07:28:00 GMT"
 #define SECRET "token s3cr3t-value"
 #define DEADLINE_MARGIN_MILLISECONDS 1500u
+#define LOCALHOST_WAIT_MILLISECONDS 1000u
+#define LOCALHOST_DEADLINE_MILLISECONDS 60000u
+#define LOCALHOST_ROUNDS 3u
 #define WRITE_BODY "{\"name\":\"renamed\"}"
 
 static char body[BODY_LENGTH];
@@ -661,6 +664,48 @@ static void header_lines_are_sent(void) {
 }
 
 #if defined(_WIN32)
+/** The fastest of a few requests to localhost, in milliseconds: a loaded PC can slow one, never quicken it. */
+static unsigned long long fastest_from_localhost(http_fixture *server, const char *expected) {
+    char url[128];
+    unsigned long long fastest = LOCALHOST_DEADLINE_MILLISECONDS;
+    url_of(url, sizeof url, "localhost", http_fixture_port(server), "/file");
+    for (unsigned round = 0; round < LOCALHOST_ROUNDS; round++) {
+        unsigned long long started = http_now_milliseconds();
+        download_answer answer = fetch(url, NULL, LOCALHOST_DEADLINE_MILLISECONDS, BODY_LENGTH);
+        unsigned long long elapsed = http_now_milliseconds() - started;
+        CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.bytes == strlen(expected));
+        CHECK(answer.body != NULL && memcmp(answer.body, expected, strlen(expected)) == 0);
+        download_answer_release(&answer);
+        fastest = elapsed < fastest ? elapsed : fastest;
+    }
+    return fastest;
+}
+
+static void localhost_is_reached_on_either_loopback_without_a_wait(void) {
+    const http_route four[] = {{"/file", 200, NULL, "four", 4, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL}};
+    const http_route six[] = {{"/file", 200, NULL, "six", 3, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL}};
+    http_fixture *server = http_fixture_start(four, 1);
+    CHECK(server != NULL);
+    if (server != NULL) {
+        unsigned long long fastest = fastest_from_localhost(server, "four");
+        if (fastest >= LOCALHOST_WAIT_MILLISECONDS) {
+            fprintf(stderr, "a server on 127.0.0.1 alone was reached as localhost after %llu ms at best\n", fastest);
+        }
+        CHECK(fastest < LOCALHOST_WAIT_MILLISECONDS);
+        download_windows_refuse_fast_fallback(1);
+        fastest_from_localhost(server, "four");
+        download_windows_refuse_fast_fallback(0);
+        free(http_fixture_stop(server));
+        http_fixture_free(server);
+    }
+    server = http_fixture_start_ipv6(six, 1);
+    if (server != NULL) {
+        CHECK(fastest_from_localhost(server, "six") < LOCALHOST_WAIT_MILLISECONDS);
+        free(http_fixture_stop(server));
+        http_fixture_free(server);
+    }
+}
+
 static download_answer fetch_closed_at(unsigned short port, int point) {
     char url[128];
     url_of(url, sizeof url, "127.0.0.1", port, "/file");
@@ -820,6 +865,7 @@ int main(void) {
     a_request_sized_to_its_first_shape_is_served_and_read_no_further();
 #if defined(_WIN32)
     a_handle_the_deadline_closed_is_never_read_and_a_settled_answer_stands();
+    localhost_is_reached_on_either_loopback_without_a_wait();
 #else
     libcurl_honours_https_proxy_and_no_proxy_when_none_is_named();
     a_stopped_transfer_is_settled_by_its_own_flag_whatever_libcurl_reports();

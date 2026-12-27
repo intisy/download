@@ -198,6 +198,16 @@ void download_windows_use_system_proxy(const wchar_t *host_and_port, const wchar
     system_bypass_stand_in = bypass;
 }
 
+static int fast_fallback_refused;
+
+void download_windows_refuse_fast_fallback(int refused) {
+    fast_fallback_refused = refused;
+}
+
+static int is_fast_fallback_refused(void) {
+    return fast_fallback_refused;
+}
+
 static int refused_sign_in_options;
 
 void download_windows_refuse_sign_in_options(int count) {
@@ -217,6 +227,10 @@ static HINTERNET open_session(int direct) {
     return WinHttpOpen(L"download", access, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
 }
 #else
+static int is_fast_fallback_refused(void) {
+    return 0;
+}
+
 static int is_option_refused(int first_refusal) {
     (void)first_refusal;
     return 0;
@@ -752,6 +766,20 @@ static int withhold_windows_sign_in(HINTERNET request, int authenticates) {
            set_sign_in_option(request, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_AUTHENTICATION, 2);
 }
 
+/**
+ * Lets a connection go over to IPv4 when IPv6 does not answer at once. A Windows that does not know the option refuses
+ * it and connects as it always did, only slower.
+ *
+ * @implNote Windows tries a closed port again for about two seconds, and localhost is [::1] first, so each request to
+ * a server that listens on 127.0.0.1 alone took that long. The option is taken by a session, not by a request.
+ */
+static void allow_fast_fallback(HINTERNET session) {
+    BOOL allowed = TRUE;
+    if (!is_fast_fallback_refused()) {
+        WinHttpSetOption(session, WINHTTP_OPTION_IPV6_FAST_FALLBACK, &allowed, sizeof allowed);
+    }
+}
+
 static int open_handles(const download_request *request, hop *current, winhttp_handles *handles) {
     wchar_t method[METHOD_CAPACITY];
     wide_method(request, method, METHOD_CAPACITY);
@@ -760,6 +788,7 @@ static int open_handles(const download_request *request, hop *current, winhttp_h
     if (handles->session == NULL || !set_timeouts(handles->session, request)) {
         return 0;
     }
+    allow_fast_fallback(handles->session);
     handles->connection = WinHttpConnect(handles->session, current->parts->host, current->parts->port, 0);
     if (handles->connection == NULL) {
         return 0;

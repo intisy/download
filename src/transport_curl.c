@@ -355,6 +355,15 @@ static void overwrite_header_lines(curl_slist *headers) {
     }
 }
 
+/** @implNote libcurl takes `Name:` as an order to leave the header out, and `Name;` as one with an empty value. */
+static void write_empty_value_for_libcurl(char *line) {
+    char *colon = strchr(line, ':');
+    if (colon != NULL && colon[1 + strspn(colon + 1, " \t")] == 0) {
+        colon[0] = ';';
+        colon[1] = 0;
+    }
+}
+
 /** Appends name and value as one line; 0 when memory ran out, for the line or for libcurl's list. */
 static int append_header(const curl_api *api, curl_slist **headers, const char *name, const char *value) {
     size_t size = strlen(name) + strlen(value) + 1;
@@ -363,28 +372,29 @@ static int append_header(const curl_api *api, curl_slist **headers, const char *
         return 0;
     }
     snprintf(line, size, "%s%s", name, value);
+    write_empty_value_for_libcurl(line);
     curl_slist *grown = api->slist_append(*headers, line);
     download_release(line);
     *headers = grown != NULL ? grown : *headers;
     return grown != NULL;
 }
 
-/**
- * The request's header lines; *built is 0 when memory ran out.
- *
- * @implNote A write names its Content-Type, or sends an empty one so libcurl adds no form type of its own.
- */
+/** Keeps libcurl from naming a form as the type of a body the request gives none; 0 when memory ran out. */
+static int withhold_content_type(const curl_api *api, curl_slist **headers) {
+    curl_slist *grown = api->slist_append(*headers, "Content-Type:");
+    *headers = grown != NULL ? grown : *headers;
+    return grown != NULL;
+}
+
+/** The request's header lines; *built is 0 when memory ran out. */
 static curl_slist *request_headers(const curl_api *api, const hop *current, int *built) {
     const download_request *request = &current->state->request;
     curl_slist *headers = NULL;
-    int is_write = !download_request_is_get(request);
-    const char *content_type = request->content_type;
-    const char *names[] = {"If-None-Match: ", "If-Modified-Since: ", "Authorization: ",
-                           content_type != NULL ? "Content-Type: " : "Content-Type:"};
-    const char *values[] = {request->etag, request->last_modified,
-                            current->is_authorized ? request->authorization : NULL,
-                            is_write ? (content_type != NULL ? content_type : "") : NULL};
-    *built = 1;
+    const char *const names[] = {"If-None-Match: ", "If-Modified-Since: ", "Authorization: ", "Content-Type: "};
+    const char *const values[] = {request->etag, request->last_modified,
+                                  current->is_authorized ? request->authorization : NULL, request->content_type};
+    int names_no_type = !download_request_is_get(request) && request->content_type == NULL;
+    *built = !names_no_type || withhold_content_type(api, &headers);
     for (size_t index = 0; index < sizeof names / sizeof names[0] && *built; index++) {
         *built = values[index] == NULL || append_header(api, &headers, names[index], values[index]);
     }

@@ -35,6 +35,10 @@ and an optional hop check for redirects. Before anything is sent the library ref
 - `Authorization`, `Proxy-Authorization` or `Cookie` in `header_lines`, whatever their case;
 - a request with neither an overall nor an idle deadline, since it could wait for ever, and any deadline past INT_MAX.
 
+**A header with an empty value is sent with an empty value** on every system, wherever the request holds it: a line
+`X-A:`, or an empty Authorization, content type or validator. NULL sends none. An empty `Connection` alone may be left
+out, since that header is the stack's own and an empty one says nothing.
+
 TLS is always verified against the system's trust store, with no option to turn it off. A non-GET is never redirected:
 its 3xx answers as STATUS, so a body is never sent somewhere the caller did not name, and so does a GET's when the
 request sets `redirects_answered`, for a caller that hands the redirect on. Any other GET follows at most five

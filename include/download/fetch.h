@@ -32,6 +32,7 @@ extern "C" {
  * `header_lines`, NULL-terminated whole `Name: value` lines, are sent on every hop, so they may not carry
  * Authorization, Proxy-Authorization or Cookie. No line may carry Content-Length or Transfer-Encoding, which the
  * library sends itself. `authorization` is the whole value of an Authorization header.
+ * A header whose value is empty is sent so; NULL sends none.
  * `etag` and `last_modified` are validators a previous answer carried. `deadline_milliseconds` bounds the whole
  * transfer, `idle_milliseconds` the wait for any next byte, and `connect_milliseconds` the connection (0 is 15
  * seconds, never past the deadline); 0 sets none for the first two, at least one of them must be set, and none may

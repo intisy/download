@@ -211,6 +211,10 @@ Measured with WinHTTP of Windows 11 and libcurl 8.19.0 (2026-12-27):
   the page lacks ended the request as error 87. `WinHttpAddRequestHeadersEx` takes the bytes. On a Windows without it
   the bytes are given as that page's characters, and a header whose bytes do not come back the same is refused by its
   name.
+- **A request's header with an empty value** WinHTTP sends as `X-A: `, given as bytes or as text, those it knows (`Host`,
+  `User-Agent`, `Accept`, `Authorization` and others) included. libcurl drops a line `X-A:` without a word and sends
+  `X-A:` for `X-A;`, so the library writes the second (`transport_test`). Only an empty `Connection` is left out, by
+  WinHTTP and by libcurl 8.18.0, while 8.5.0 sends it (measured 2026-12-28).
 - **What breaks the rules of HTTP**: WinHTTP refuses by itself (12152) a name with a carriage return, a zero byte, a
   blank or a letter past ASCII inside, an empty one, and a value with a control character. libcurl hands all of them on
   but the zero byte, so the library holds the rule itself (`answer_head_test`). A blank between a name and

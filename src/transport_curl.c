@@ -239,6 +239,32 @@ static int is_redirect(long status) {
     return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
 }
 
+/** The status a status line of `length` bytes names, 0 for none; the line ends with no zero. */
+static long status_in(const char *line, size_t length) {
+    const char *end = line + length;
+    const char *space = memchr(line, ' ', length);
+    const char *digit = space == NULL ? end : space + 1;
+    long status = 0;
+    for (int count = 0; count < 3 && digit < end && *digit >= '0' && *digit <= '9'; count++, digit++) {
+        status = status * 10 + (*digit - '0');
+    }
+    return status;
+}
+
+static int begin_head(hop *current, const char *line, size_t length) {
+    transfer *state = current->state;
+    transfer_begin_response(state, status_in(line, length));
+    current->is_in_head = 1;
+    current->location_seen = 0;
+    state->stop = state->status == 0 ? STOP_HEADER_NOT_ALLOWED : STOP_NONE;
+    return state->stop == STOP_NONE;
+}
+
+/** Whether no whole head of a final answer, nor of a redirect to follow, came. */
+static int lacks_a_head(const hop *current) {
+    return !current->state->head_taken && !current->redirecting;
+}
+
 static int name_is(const char *line, size_t length, const char *name) {
     size_t name_length = strlen(name);
     return length > name_length && line[name_length] == ':' && download_equal_ignoring_case(line, name_length, name);
@@ -276,15 +302,11 @@ static size_t take_header(char *line, size_t size, size_t count, void *context) 
     hop *current = context;
     size_t length = size * count;
     current->last_activity = download_now_milliseconds();
-    if (current->state->head_taken || current->redirecting) {
+    if (!lacks_a_head(current)) {
         return length;
     }
     if (!current->is_in_head && length >= 5 && strncmp(line, "HTTP/", 5) == 0) {
-        const char *space = memchr(line, ' ', length);
-        transfer_begin_response(current->state, space == NULL ? 0 : strtol(space + 1, NULL, 10));
-        current->is_in_head = 1;
-        current->location_seen = 0;
-        return length;
+        return begin_head(current, line, length) ? length : 0;
     }
     if (length <= 2 && (line[0] == '\r' || line[0] == '\n')) {
         return headers_end(current) ? length : 0;
@@ -300,10 +322,7 @@ static size_t take_body(char *bytes, size_t size, size_t count, void *context) {
     if (current->redirecting) {
         return length;
     }
-    if (!current->state->head_taken && !transfer_take_head(current->state)) {
-        return 0;
-    }
-    return transfer_take(current->state, (const uint8_t *)bytes, length) ? length : 0;
+    return !lacks_a_head(current) && transfer_take(current->state, (const uint8_t *)bytes, length) ? length : 0;
 }
 
 /**
@@ -555,6 +574,11 @@ static void settle_timeout(transfer *state, unsigned long long started) {
     transfer_settle_timed_out(state, past_deadline || state->head_taken ? DOWNLOAD_CUT_DEADLINE : DOWNLOAD_CUT_CONNECT);
 }
 
+/** @implNote libcurl reports a connection that closes inside the head as a success, or as short of a length it read. */
+static int ended_before_its_head(const hop *current, int code) {
+    return lacks_a_head(current) && (code == CURLE_OK || code == CURLE_PARTIAL_FILE);
+}
+
 static void settle_failure(const curl_api *api, curl_handle *curl, const hop *current, int code,
                            const char *error_buffer, unsigned long long started) {
     transfer *state = current->state;
@@ -599,15 +623,13 @@ static hop_outcome settle_hop(const curl_api *api, curl_handle *curl, hop *curre
     transfer *state = current->state;
     if (state->stop != STOP_NONE) {
         transfer_settle_stopped(state);
+    } else if (ended_before_its_head(current, code)) {
+        download_refuse_unfetched(state, current->proxy, "the connection closed before the head of its answer ended");
     } else if (code == CURLE_OK && current->redirecting) {
         *next = redirect_target(api, curl, state);
         return *next != NULL ? HOP_REDIRECTED : HOP_SETTLED;
     } else if (code == CURLE_OK) {
-        if (!state->head_taken && !transfer_take_head(state)) {
-            transfer_settle_stopped(state);
-        } else {
-            transfer_settle_completed(state);
-        }
+        transfer_settle_completed(state);
     } else {
         settle_failure(api, curl, current, code, error_buffer, started);
     }

@@ -221,8 +221,13 @@ Measured with WinHTTP of Windows 11 and libcurl 8.19.0 (2026-12-27):
 - **A line starting with `HTTP/` in the middle of a head** is no status line: only the first of a head is read as one.
 - **Windows hands out the head in two forms**, its bytes and its text; an answer it hands out in neither is refused,
   never taken for one without headers.
-- **WinHTTP refuses a head past 64 KiB** (12182), which answers as the library's own limit does. libcurl takes 100 KB in
-  one line and 300 KB in all.
+- **WinHTTP refuses a head past 64 KiB** (12182), which answers as the library's own limit does. In about one of 200
+  requests it answers such a head as one it cannot read instead (12152), so that answer is REFUSED naming the error and
+  not the limit. libcurl takes 100 KB in one line and 300 KB in all.
+- **A connection that closes inside the head** libcurl reports as a success, or as a body cut short when the length had
+  come (8.5.0 and 8.18.0), so the library refuses every answer whose head did not end. WinHTTP refuses it by itself
+  (12152, or 12156 for a redirect), with one exception, measured 2026-12-28: after `HTTP/1.1 200 OK` and its line end
+  alone it reports success and hands out the same head as for an answer without headers, so that one is taken as whole.
 
 ## Trailers and HEAD
 

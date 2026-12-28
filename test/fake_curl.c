@@ -18,7 +18,10 @@
  * 127.0.0.1, as a libcurl whose resolver answered that address does, and fails to connect when it gives none. One of a
  * version before 7.55 knows no CURLOPT_SOCKS5_AUTH.
  * It hands a folded header on line by line, as libcurl did before 8.18.0. The urls that ask for one are in
- * `asked_headers`, and "/folded-for-ever" asks for more empty lines than a head may hold.
+ * `asked_headers`, and "/folded-for-ever" asks for more empty lines than a head may hold. A url ending in "/cut-in-head"
+ * or "/cut-before-head" ends there and is reported as a success, and one ending in "/body-without-head" has none, as an
+ * HTTP/0.9 answer. "/status-on-the-next-line" answers a status line without a status, digits lying behind it in the
+ * buffer.
  */
 
 typedef size_t (*data_function)(char *, size_t, size_t, void *);
@@ -187,6 +190,17 @@ static int send_asked_header(fake_handle *handle) {
     return is_taken;
 }
 
+static int send_status_line(fake_handle *handle) {
+    char without_status[] = "HTTP/2 \r\n200";
+    if (ends_with(handle->url, "/status-on-the-next-line")) {
+        return handle->header_function(without_status, 1, strlen("HTTP/2 \r\n"), handle->header_data) != 0;
+    }
+    if (ends_with(handle->url, "/refused")) {
+        return send_header(handle, "HTTP/2 401 \r\n") && send_header(handle, "content-length: 5\r\n");
+    }
+    return send_header(handle, "HTTP/2 200 \r\n");
+}
+
 /** Whether the caller's socket function gives a socket to `address`; one that set none gets libcurl's own. */
 static int connects_to(const fake_handle *handle, const char *address) {
     struct curl_sockaddr resolved;
@@ -211,15 +225,21 @@ static int connects_to(const fake_handle *handle, const char *address) {
 
 int curl_easy_perform(void *curl) {
     fake_handle *handle = curl;
-    int refused = ends_with(handle->url, "/refused");
     if ((ends_with(handle->url, "/resolved-elsewhere") && !connects_to(handle, "192.0.2.7")) ||
         (ends_with(handle->url, "/resolved-here") && !connects_to(handle, "127.0.0.1"))) {
         return COULD_NOT_CONNECT;
     }
     char body[] = "nope!";
-    int headers_taken = refused ? send_header(handle, "HTTP/2 401 \r\n") && send_header(handle, "content-length: 5\r\n")
-                                : send_header(handle, "HTTP/2 200 \r\n");
-    if (!headers_taken || !send_asked_header(handle) || !send_header(handle, "\r\n")) {
+    if (ends_with(handle->url, "/cut-before-head")) {
+        return 0;
+    }
+    if (ends_with(handle->url, "/body-without-head")) {
+        return handle->body_function(body, 1, 5, handle->body_data) == 5 ? 0 : RECEIVE_ERROR;
+    }
+    if (ends_with(handle->url, "/cut-in-head")) {
+        return send_status_line(handle) && send_header(handle, "X-A: a\r\n") ? 0 : RECEIVE_ERROR;
+    }
+    if (!send_status_line(handle) || !send_asked_header(handle) || !send_header(handle, "\r\n")) {
         return RECEIVE_ERROR;
     }
     return handle->body_function(body, 1, 5, handle->body_data) == 5 ? 0 : RECEIVE_ERROR;

@@ -229,7 +229,8 @@ Measured with WinHTTP of Windows 11 and libcurl 8.19.0 (2026-12-27):
   requests it answers such a head as one it cannot read instead (12152), so that answer is REFUSED naming the error and
   not the limit. libcurl takes 100 KB in one line and 300 KB in all.
 - **A connection that closes inside the head** libcurl reports as a success, or as a body cut short when the length had
-  come (8.5.0 and 8.18.0), so the library refuses every answer whose head did not end. WinHTTP refuses it by itself
+  come (8.5.0 and 8.18.0), so the library refuses every answer whose head did not end. Closed between the two bytes of
+  the blank line, it hands over the lone carriage return from 8.18.0 on, which ends no head. WinHTTP refuses it by itself
   (12152, or 12156 for a redirect), with one exception, measured 2026-12-28: after `HTTP/1.1 200 OK` and its line end
   alone it reports success and hands out the same head as for an answer without headers, so that one is taken as whole.
 

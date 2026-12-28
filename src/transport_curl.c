@@ -239,16 +239,29 @@ static int is_redirect(long status) {
     return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
 }
 
-/** The status a status line of `length` bytes names, 0 for none; the line ends with no zero. */
+static int is_whole_line(const char *line, size_t length) {
+    return length > 0 && line[length - 1] == '\n';
+}
+
+static int ends_the_head(const char *line, size_t length) {
+    return length == 1 || (length == 2 && line[0] == '\r');
+}
+
+/** The three digits a whole status line names its status by, 0 for none; its line feed, not a zero, ends it. */
 static long status_in(const char *line, size_t length) {
-    const char *end = line + length;
-    const char *space = memchr(line, ' ', length);
-    const char *digit = space == NULL ? end : space + 1;
+    const char *at = memchr(line, ' ', length);
     long status = 0;
-    for (int count = 0; count < 3 && digit < end && *digit >= '0' && *digit <= '9'; count++, digit++) {
-        status = status * 10 + (*digit - '0');
+    int digits = 0;
+    if (at == NULL) {
+        return 0;
     }
-    return status;
+    while (*at == ' ') {
+        at++;
+    }
+    for (; digits < 3 && *at >= '0' && *at <= '9'; digits++, at++) {
+        status = status * 10 + (*at - '0');
+    }
+    return digits == 3 && (*at == ' ' || *at == '\r' || *at == '\n') ? status : 0;
 }
 
 static int begin_head(hop *current, const char *line, size_t length) {
@@ -296,19 +309,20 @@ static int take_line(hop *current, const char *line, size_t length) {
 /**
  * @implNote libcurl hands a chunked answer's trailers, and the blank line ending them, to this callback too; once the
  * final head is taken, or a redirect's, they are ignored, so a trailer can neither declare a length nor answer an asked
- * header.
+ * header. A line without its line feed is one the connection closed inside, which from 8.18.0 on can be the lone
+ * carriage return of the blank line, so it neither ends the head nor counts.
  */
 static size_t take_header(char *line, size_t size, size_t count, void *context) {
     hop *current = context;
     size_t length = size * count;
     current->last_activity = download_now_milliseconds();
-    if (!lacks_a_head(current)) {
+    if (!lacks_a_head(current) || !is_whole_line(line, length)) {
         return length;
     }
     if (!current->is_in_head && length >= 5 && strncmp(line, "HTTP/", 5) == 0) {
         return begin_head(current, line, length) ? length : 0;
     }
-    if (length <= 2 && (line[0] == '\r' || line[0] == '\n')) {
+    if (ends_the_head(line, length)) {
         return headers_end(current) ? length : 0;
     }
     current->location_seen = current->location_seen || name_is(line, length, "location");
@@ -322,7 +336,11 @@ static size_t take_body(char *bytes, size_t size, size_t count, void *context) {
     if (current->redirecting) {
         return length;
     }
-    return !lacks_a_head(current) && transfer_take(current->state, (const uint8_t *)bytes, length) ? length : 0;
+    if (lacks_a_head(current)) {
+        current->state->stop = STOP_BODY_WITHOUT_HEAD;
+        return 0;
+    }
+    return transfer_take(current->state, (const uint8_t *)bytes, length) ? length : 0;
 }
 
 /**

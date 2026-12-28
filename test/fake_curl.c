@@ -18,10 +18,9 @@
  * 127.0.0.1, as a libcurl whose resolver answered that address does, and fails to connect when it gives none. One of a
  * version before 7.55 knows no CURLOPT_SOCKS5_AUTH.
  * It hands a folded header on line by line, as libcurl did before 8.18.0. The urls that ask for one are in
- * `asked_headers`, and "/folded-for-ever" asks for more empty lines than a head may hold. A url ending in "/cut-in-head"
- * or "/cut-before-head" ends there and is reported as a success, and one ending in "/body-without-head" has none, as an
- * HTTP/0.9 answer. "/status-on-the-next-line" answers a status line without a status, digits lying behind it in the
- * buffer.
+ * `asked_headers`, and "/folded-for-ever" asks for more empty lines than a head may hold. The endings in
+ * `cut_heads` end inside the head and are reported as a success, and "/body-without-head" has none, as an HTTP/0.9
+ * answer. The endings in `status_lines` answer that status line, whatever lies behind its `length` in the buffer.
  */
 
 typedef size_t (*data_function)(char *, size_t, size_t, void *);
@@ -190,15 +189,62 @@ static int send_asked_header(fake_handle *handle) {
     return is_taken;
 }
 
+typedef struct status_line {
+    const char *ending;
+    const char *buffer;
+    size_t length;
+} status_line;
+
+static const status_line status_lines[] = {
+    {"/status-on-the-next-line", "HTTP/2 \r\n200", 9},  {"/cut-within-the-status", "HTTP/2 200 \r\n", 9},
+    {"/status-of-two-digits", "HTTP/2 20 \r\n", 12},    {"/status-of-four-digits", "HTTP/2 2000 \r\n", 14},
+    {"/status-with-a-letter", "HTTP/2 200a \r\n", 14},  {"/status-after-two-blanks", "HTTP/1.1  200 OK\r\n", 18},
+    {"/status-alone", "HTTP/1.1 200\r\n", 14},
+};
+
 static int send_status_line(fake_handle *handle) {
-    char without_status[] = "HTTP/2 \r\n200";
-    if (ends_with(handle->url, "/status-on-the-next-line")) {
-        return handle->header_function(without_status, 1, strlen("HTTP/2 \r\n"), handle->header_data) != 0;
+    for (size_t index = 0; index < sizeof status_lines / sizeof status_lines[0]; index++) {
+        const status_line *asked = &status_lines[index];
+        if (ends_with(handle->url, asked->ending)) {
+            return handle->header_function((char *)asked->buffer, 1, asked->length, handle->header_data) ==
+                   asked->length;
+        }
     }
     if (ends_with(handle->url, "/refused")) {
         return send_header(handle, "HTTP/2 401 \r\n") && send_header(handle, "content-length: 5\r\n");
     }
     return send_header(handle, "HTTP/2 200 \r\n");
+}
+
+typedef struct cut_head {
+    const char *ending;
+    int has_status_line;
+    const char *lines[2];
+} cut_head;
+
+/** A libcurl from 8.18.0 on hands over a lone carriage return the connection closed after. */
+static const cut_head cut_heads[] = {
+    {"/cut-before-head", 0, {NULL}},
+    {"/cut-within-the-status", 1, {NULL}},
+    {"/cut-in-head", 1, {"X-A: a\r\n"}},
+    {"/cut-in-the-last-line-end", 1, {"X-A: a\r\n", "\r"}},
+};
+
+static const cut_head *asked_cut(const fake_handle *handle) {
+    for (size_t index = 0; index < sizeof cut_heads / sizeof cut_heads[0]; index++) {
+        if (ends_with(handle->url, cut_heads[index].ending)) {
+            return &cut_heads[index];
+        }
+    }
+    return NULL;
+}
+
+static int send_cut_head(fake_handle *handle, const cut_head *cut) {
+    int is_taken = !cut->has_status_line || send_status_line(handle);
+    for (size_t index = 0; is_taken && index < 2 && cut->lines[index] != NULL; index++) {
+        is_taken = send_header(handle, cut->lines[index]);
+    }
+    return is_taken;
 }
 
 /** Whether the caller's socket function gives a socket to `address`; one that set none gets libcurl's own. */
@@ -230,14 +276,12 @@ int curl_easy_perform(void *curl) {
         return COULD_NOT_CONNECT;
     }
     char body[] = "nope!";
-    if (ends_with(handle->url, "/cut-before-head")) {
-        return 0;
+    const cut_head *cut = asked_cut(handle);
+    if (cut != NULL) {
+        return send_cut_head(handle, cut) ? 0 : RECEIVE_ERROR;
     }
     if (ends_with(handle->url, "/body-without-head")) {
         return handle->body_function(body, 1, 5, handle->body_data) == 5 ? 0 : RECEIVE_ERROR;
-    }
-    if (ends_with(handle->url, "/cut-in-head")) {
-        return send_status_line(handle) && send_header(handle, "X-A: a\r\n") ? 0 : RECEIVE_ERROR;
     }
     if (!send_status_line(handle) || !send_asked_header(handle) || !send_header(handle, "\r\n")) {
         return RECEIVE_ERROR;

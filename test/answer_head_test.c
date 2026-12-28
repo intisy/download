@@ -208,6 +208,11 @@ static void a_libcurl_that_joins_no_folded_line_answers_alike(void) {
     expect_from_the_stand_in("https://forge.invalid/nul-in-a-folded-line", NULL);
     expect_from_the_stand_in("https://forge.invalid/nul-in-a-header", NULL);
     expect_from_the_stand_in("https://forge.invalid/status-on-the-next-line", NULL);
+    expect_from_the_stand_in("https://forge.invalid/status-of-two-digits", NULL);
+    expect_from_the_stand_in("https://forge.invalid/status-of-four-digits", NULL);
+    expect_from_the_stand_in("https://forge.invalid/status-with-a-letter", NULL);
+    expect_from_the_stand_in("https://forge.invalid/status-after-two-blanks", "");
+    expect_from_the_stand_in("https://forge.invalid/status-alone", "");
     download_request request = request_for("https://forge.invalid/folded-for-ever", NOT_TIMED_MILLISECONDS);
     download_answer answer = stream_of_size(&request, sizeof(download_stream));
     expect_head_refused(&answer, "/folded-for-ever");
@@ -216,7 +221,9 @@ static void a_libcurl_that_joins_no_folded_line_answers_alike(void) {
 }
 /** The stand-in reports such a transfer as a success whatever the version, as libcurl 8.19.0 does. */
 static void an_unended_head_is_refused_where_libcurl_reports_success(void) {
-    static const char *const urls[] = {"https://forge.invalid/cut-in-head", "https://forge.invalid/cut-before-head"};
+    static const char *const urls[] = {"https://forge.invalid/cut-in-head", "https://forge.invalid/cut-before-head",
+                                       "https://forge.invalid/cut-in-the-last-line-end",
+                                       "https://forge.invalid/cut-within-the-status"};
     download_curl_use_library(DOWNLOAD_FAKE_CURL);
     for (size_t index = 0; index < sizeof urls / sizeof urls[0]; index++) {
         download_request request = request_for(urls[index], NOT_TIMED_MILLISECONDS);
@@ -228,7 +235,7 @@ static void an_unended_head_is_refused_where_libcurl_reports_success(void) {
     download_request request = request_for("https://forge.invalid/body-without-head", NOT_TIMED_MILLISECONDS);
     download_answer answer = stream_of_size(&request, sizeof(download_stream));
     expect_refused_unheard(&answer, request.url);
-    CHECK(listener.body_length == 0);
+    CHECK(strstr(answer.detail, "with a body and no head") != NULL && answer.fix != NULL && listener.body_length == 0);
     download_answer_release(&answer);
     download_curl_use_library(NULL);
 }
@@ -293,7 +300,8 @@ static void a_head_past_the_limit_is_refused_unheard(unsigned short port) {
 /** An answer cut there would else look like a whole one with fewer headers and an empty body. */
 static void an_answer_that_ends_inside_its_head_is_refused(unsigned short port) {
     static const char *const paths[] = {"/cut-in-a-header", "/cut-after-a-header",
-                                        "/cut-after-a-length", "/cut-in-a-redirect", "/cut-after-an-interim-head",
+                                        "/cut-after-a-length", "/cut-in-the-last-line-end", "/cut-in-a-redirect",
+                                        "/cut-after-an-interim-head",
 #if !defined(_WIN32)
                                         "/cut-after-status-line",
 #endif
@@ -315,10 +323,13 @@ static void a_head_cut_after_its_status_line_looks_whole_on_windows(unsigned sho
 }
 #endif
 
-static void a_status_line_without_a_status_is_refused(unsigned short port) {
-    download_answer answer = stream_path(port, "/no-status", 0);
-    expect_refused_unheard(&answer, "/no-status");
-    download_answer_release(&answer);
+static void a_status_line_without_a_status_of_three_digits_is_refused(unsigned short port) {
+    static const char *const paths[] = {"/no-status", "/status-of-two-digits", "/status-of-four-digits"};
+    for (size_t index = 0; index < sizeof paths / sizeof paths[0]; index++) {
+        download_answer answer = stream_path(port, paths[index], 0);
+        expect_refused_unheard(&answer, paths[index]);
+        download_answer_release(&answer);
+    }
 }
 
 static void a_head_within_the_limit_is_heard_whole(unsigned short port) {
@@ -419,9 +430,12 @@ static const http_route routes[] = {
     {"/cut-in-a-header", AS_WRITTEN("HTTP/1.1 200 OK\r\nX-A: a\r\nX-B: b")},
     {"/cut-after-a-header", AS_WRITTEN("HTTP/1.1 200 OK\r\nX-A: a\r\n")},
     {"/cut-after-a-length", AS_WRITTEN("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX-A: a\r\n")},
+    {"/cut-in-the-last-line-end", AS_WRITTEN("HTTP/1.1 200 OK\r\nX-A: a\r\n\r")},
     {"/cut-in-a-redirect", AS_WRITTEN("HTTP/1.1 302 Found\r\nLocation: /landing\r\n")},
     {"/cut-after-an-interim-head", AS_WRITTEN("HTTP/1.1 103 Early Hints\r\nX-A: a\r\n\r\n")},
     {"/no-status", AS_WRITTEN("HTTP/1.1 \r\nX-A: a\r\n\r\nok")},
+    {"/status-of-two-digits", AS_WRITTEN("HTTP/1.1 20 OK\r\nX-A: a\r\n\r\nok")},
+    {"/status-of-four-digits", AS_WRITTEN("HTTP/1.1 2000 OK\r\nX-A: a\r\n\r\nok")},
     {"/away", 302, "Location: " ELSEWHERE "\r\n", "moved", 5, THE_WHOLE_BODY},
 };
 
@@ -461,7 +475,7 @@ static void run_every_test(http_fixture *server) {
     a_head_past_the_limit_is_refused_unheard(port);
     a_head_within_the_limit_is_heard_whole(port);
     an_answer_that_ends_inside_its_head_is_refused(port);
-    a_status_line_without_a_status_is_refused(port);
+    a_status_line_without_a_status_of_three_digits_is_refused(port);
     a_stop_at_a_header_ends_the_transfer(port);
     a_stream_of_the_first_shape_hears_no_header(port);
     only_the_last_head_of_a_followed_redirect_is_heard(port);

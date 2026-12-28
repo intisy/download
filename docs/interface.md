@@ -154,9 +154,10 @@ the colon is refused on libcurl and removed by WinHTTP before the library sees i
 with one blank between them, or with more where WinHTTP joined them. One that follows no header is refused.
 
 **An answer whose connection closes before its head ended is REFUSED**, whatever of it came, and so is one whose status
-line names no status: taken as it is, it would look like a whole answer with fewer headers and an empty body. One case
-cannot be told apart on Windows, an answer that ends right after its status line: it is taken for one without headers
-and body (see [platforms.md](platforms.md)).
+line names no status of three digits: taken as it is, it would look like a whole answer with fewer headers and an empty
+body. A head cut after its Content-Length is REFUSED too, on every system, and not CUT_OFF. One case cannot be told
+apart on Windows, an answer that ends right after its status line: it is taken for one without headers and body (see
+[platforms.md](platforms.md)).
 
 **An answer's headers may take 64 KiB** (`DOWNLOAD_HEAD_LIMIT`), whoever takes the answer: a longer head is REFUSED
 before any of it is heard. Both stacks accept more or less by their version, so the library holds one limit itself.

@@ -377,6 +377,10 @@ void transfer_settle_stopped(transfer *state) {
         download_refuse(answer, "ask the server's operator to mend the headers it sends",
                         "%s answered with a header HTTP does not allow", state->shown_url);
         break;
+    case STOP_BODY_WITHOUT_HEAD:
+        download_refuse(answer, "ask the server's operator to answer with HTTP/1.1 or later",
+                        "%s answered with a body and no head", state->shown_url);
+        break;
     case STOP_UNWRITABLE:
         answer->outcome = DOWNLOAD_UNWRITABLE;
         snprintf(answer->detail, sizeof answer->detail, "the body of %s could not be written", state->shown_url);

@@ -5,7 +5,7 @@
 #include <winhttp.h>
 
 /** Says in the process's own atom table, which no other process sees, that a copy of the library keeps a session. */
-#define KEPT_MARK L"github.com/intisy/download keeps a WinHTTP session"
+#define KEPT_MARK L"the download library keeps a WinHTTP session open"
 
 static SRWLOCK kept_lock = SRWLOCK_INIT;
 static int is_kept;

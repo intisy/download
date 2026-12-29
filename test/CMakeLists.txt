@@ -55,6 +55,10 @@ download_test(plain_proxy_test download_test_hooks http_fixture.c)
 download_test(environment_proxy_test download_test_hooks http_fixture.c)
 download_give_fake_curl(environment_proxy_test)
 
+if(NOT WIN32)
+    download_test(open_files_test download_test_hooks http_fixture.c)
+endif()
+
 if(WIN32)
     download_test(system_proxy_test download_test_hooks http_fixture.c)
 endif()

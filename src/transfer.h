@@ -131,4 +131,7 @@ void download_out_of_memory(download_answer *answer);
 
 void download_mark_host_unresolved(download_answer *answer);
 
+/** Refuses the transfer since this process may open no more than `limit` files, marking the answer with it. */
+void transfer_refuse_for_open_files(transfer *state, uint64_t limit);
+
 #endif

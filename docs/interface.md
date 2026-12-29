@@ -127,6 +127,10 @@ body is read, and an undeclared body is stopped at the limit. A whole fetch rese
 declared length and doubles from there as bytes arrive, so a server that declares much and sends little costs little
 (`memory_test`).
 
+**A process may open no more files than its system lets it**, and every transfer needs a few. One refused for that
+reason is REFUSED with the limit in `open_file_limit`, 0 in every other answer, and never as a network that failed or a
+name that did not resolve ([platforms.md](platforms.md)).
+
 ## Response headers by name
 
 `response_header_names` lists the headers the caller wants; `answer->header_values` holds each one's value in the
@@ -160,7 +164,8 @@ apart on Windows, an answer that ends right after its status line: it is taken f
 [platforms.md](platforms.md)).
 
 **An answer's headers may take 64 KiB** (`DOWNLOAD_HEAD_LIMIT`), whoever takes the answer: a longer head is REFUSED
-before any of it is heard. Both stacks accept more or less by their version, so the library holds one limit itself.
+before any of it is heard, its `head_too_large` 1, so a caller that words its own refusals can name the limit. Both
+stacks accept more or less by their version, so the library holds one limit itself.
 
 ## Proxies
 

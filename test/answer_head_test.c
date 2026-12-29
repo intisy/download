@@ -134,7 +134,14 @@ static int says_the_head_is_too_large(const char *detail) {
     return strstr(detail, "more than 65536 bytes of headers") != NULL;
 }
 
+/** The mark is for the caller that words the refusal itself, and tells what the detail tells. */
+static int marks_the_head(const download_answer *answer) {
+    int named = strstr(answer->detail, "more than 65536 bytes of headers") != NULL;
+    return answer->head_too_large == (uint64_t)named && answer->open_file_limit == 0;
+}
+
 static void expect_head_refused(const download_answer *answer, const char *what) {
+    CHECK(marks_the_head(answer));
     if (answer->outcome != DOWNLOAD_REFUSED || !says_the_head_is_too_large(answer->detail) || answer->fix == NULL) {
         fprintf(stderr, "%s: outcome %d: %s\n", what, (int)answer->outcome, answer->detail);
         check_failures++;
@@ -235,7 +242,8 @@ static void an_unended_head_is_refused_where_libcurl_reports_success(void) {
     download_request request = request_for("https://forge.invalid/body-without-head", NOT_TIMED_MILLISECONDS);
     download_answer answer = stream_of_size(&request, sizeof(download_stream));
     expect_refused_unheard(&answer, request.url);
-    CHECK(strstr(answer.detail, "with a body and no head") != NULL && answer.fix != NULL && listener.body_length == 0);
+    CHECK(strstr(answer.detail, "with a body and no final head") != NULL && answer.fix != NULL);
+    CHECK(listener.body_length == 0);
     download_answer_release(&answer);
     download_curl_use_library(NULL);
 }
@@ -330,6 +338,12 @@ static void a_status_line_without_a_status_of_three_digits_is_refused(unsigned s
         expect_refused_unheard(&answer, paths[index]);
         download_answer_release(&answer);
     }
+}
+
+static void a_tab_after_the_status_is_taken_for_the_blank(unsigned short port) {
+    download_answer answer = stream_path(port, "/status-before-a-tab", 0);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED && listener.status == 200 && listener.headers == 1);
+    download_answer_release(&answer);
 }
 
 static void a_head_within_the_limit_is_heard_whole(unsigned short port) {
@@ -436,6 +450,7 @@ static const http_route routes[] = {
     {"/no-status", AS_WRITTEN("HTTP/1.1 \r\nX-A: a\r\n\r\nok")},
     {"/status-of-two-digits", AS_WRITTEN("HTTP/1.1 20 OK\r\nX-A: a\r\n\r\nok")},
     {"/status-of-four-digits", AS_WRITTEN("HTTP/1.1 2000 OK\r\nX-A: a\r\n\r\nok")},
+    {"/status-before-a-tab", AS_WRITTEN("HTTP/1.1 200\tOK\r\nX-A: a\r\n\r\nok")},
     {"/away", 302, "Location: " ELSEWHERE "\r\n", "moved", 5, THE_WHOLE_BODY},
 };
 
@@ -476,6 +491,7 @@ static void run_every_test(http_fixture *server) {
     a_head_within_the_limit_is_heard_whole(port);
     an_answer_that_ends_inside_its_head_is_refused(port);
     a_status_line_without_a_status_of_three_digits_is_refused(port);
+    a_tab_after_the_status_is_taken_for_the_blank(port);
     a_stop_at_a_header_ends_the_transfer(port);
     a_stream_of_the_first_shape_hears_no_header(port);
     only_the_last_head_of_a_followed_redirect_is_heard(port);

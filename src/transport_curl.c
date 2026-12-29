@@ -17,10 +17,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
 #define ERROR_BUFFER_SIZE 256
 #define PROXY_URL_LIMIT (DOWNLOAD_HOST_LIMIT + 32)
+#define FILES_TO_BEGIN 8
 #define FIRST_SUPPORTED_VERSION 0x073600u
 #define OLD_LIBCURL_FIX "upgrade libcurl to 7.54 or later"
 
@@ -70,10 +73,13 @@ enum { CURLPROTO_HTTP = 1, CURLPROTO_HTTPS = 2 };
 enum { CURLAUTH_BASIC = 1, CURLHEADER_SEPARATE = 1, CURL_GLOBAL_DEFAULT = 3 };
 enum {
     CURLE_OK = 0,
+    CURLE_FAILED_INIT = 2,
     CURLE_COULDNT_RESOLVE_PROXY = 5,
     CURLE_COULDNT_RESOLVE_HOST = 6,
     CURLE_PARTIAL_FILE = 18,
-    CURLE_OPERATION_TIMEDOUT = 28
+    CURLE_OUT_OF_MEMORY = 27,
+    CURLE_OPERATION_TIMEDOUT = 28,
+    CURLE_SSL_CACERT_BADFILE = 77
 };
 
 typedef struct curl_slist {
@@ -165,6 +171,32 @@ void download_curl_use_library(const char *library_name) {
 }
 #endif
 
+/**
+ * Whether this process may open fewer than FILES_TO_BEGIN more files, which is what a lookup, a transfer's start and
+ * libcurl itself need at once: a pair of sockets, the resolver's own, its files and the certificates.
+ *
+ * @implNote Neither libcurl nor the resolver tells that reason from any other, and what they opened is closed again by
+ * the time they answer, so it is asked of the system.
+ */
+static int lacks_files_to_begin(void) {
+    int opened[FILES_TO_BEGIN];
+    int count = 0;
+    while (count < FILES_TO_BEGIN && (opened[count] = open("/dev/null", O_RDONLY | O_CLOEXEC)) >= 0) {
+        count++;
+    }
+    int lacks = count < FILES_TO_BEGIN && errno == EMFILE;
+    while (count > 0) {
+        close(opened[--count]);
+    }
+    return lacks;
+}
+
+static void refuse_for_open_files(transfer *state) {
+    struct rlimit files = {0, 0};
+    getrlimit(RLIMIT_NOFILE, &files);
+    transfer_refuse_for_open_files(state, (uint64_t)files.rlim_cur);
+}
+
 static int resolve(void *handle, const char *symbol, void *slot) {
     void *address = dlsym(handle, symbol);
     memcpy(slot, &address, sizeof address);
@@ -203,13 +235,16 @@ static void *open_library(int *out_of_memory) {
     return handle;
 }
 
-/** libcurl's functions, loaded once; NULL when it cannot be loaded, *out_of_memory set when memory ran out. */
+/**
+ * libcurl's functions, loaded once; NULL when it cannot be loaded, *out_of_memory set when memory ran out. Neither that
+ * nor a lack of files is remembered, since either passes.
+ */
 static const curl_api *load_api(int *out_of_memory) {
     pthread_mutex_lock(&api_lock);
     *out_of_memory = 0;
     if (!load_attempted) {
         loaded_api.handle = open_library(out_of_memory);
-        load_attempted = loaded_api.handle != NULL || !*out_of_memory;
+        load_attempted = loaded_api.handle != NULL || (!*out_of_memory && !lacks_files_to_begin());
         int usable = loaded_api.handle != NULL && resolve_all(&loaded_api) &&
                      loaded_api.global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
         if (loaded_api.handle != NULL && !usable) {
@@ -232,6 +267,7 @@ typedef struct hop {
     int is_in_head;
     int location_seen;
     int redirecting;
+    int lacked_a_socket;
     unsigned long long last_activity;
 } hop;
 
@@ -247,7 +283,10 @@ static int ends_the_head(const char *line, size_t length) {
     return length == 1 || (length == 2 && line[0] == '\r');
 }
 
-/** The three digits a whole status line names its status by, 0 for none; its line feed, not a zero, ends it. */
+/**
+ * The three digits a whole status line names its status by, 0 for none; its line feed, not a zero, ends it. A tab after
+ * them is taken for the blank, as WinHTTP does.
+ */
 static long status_in(const char *line, size_t length) {
     const char *at = memchr(line, ' ', length);
     long status = 0;
@@ -261,7 +300,7 @@ static long status_in(const char *line, size_t length) {
     for (; digits < 3 && *at >= '0' && *at <= '9'; digits++, at++) {
         status = status * 10 + (*at - '0');
     }
-    return digits == 3 && (*at == ' ' || *at == '\r' || *at == '\n') ? status : 0;
+    return digits == 3 && (*at == ' ' || *at == '\t' || *at == '\r' || *at == '\n') ? status : 0;
 }
 
 static int begin_head(hop *current, const char *line, size_t length) {
@@ -515,31 +554,34 @@ static host_address address_of(const struct curl_sockaddr *resolved) {
     return host;
 }
 
-static int open_direct_socket(void *context, curlsocktype purpose, struct curl_sockaddr *resolved) {
-    const hop *current = context;
-    host_address connected = address_of(resolved);
+/** @implNote Every socket is opened here, since libcurl does not tell why the system gave it none. */
+static int open_socket(void *context, curlsocktype purpose, struct curl_sockaddr *resolved) {
+    hop *current = context;
     (void)purpose;
-    if (!download_is_address_of(current->url, &connected)) {
-        return CURL_SOCKET_BAD;
-    }
     int opened = socket(resolved->family, resolved->socktype, resolved->protocol);
+    current->lacked_a_socket = opened < 0 && errno == EMFILE;
     if (opened >= 0) {
         fcntl(opened, F_SETFD, FD_CLOEXEC);
     }
     return opened;
 }
 
+static int open_direct_socket(void *context, curlsocktype purpose, struct curl_sockaddr *resolved) {
+    const hop *current = context;
+    host_address connected = address_of(resolved);
+    return download_is_address_of(current->url, &connected) ? open_socket(context, purpose, resolved) : CURL_SOCKET_BAD;
+}
+
 /**
- * Keeps a plain http hop to the address its url writes.
+ * Opens the hop's sockets, a plain http one's only to the address its url writes.
  *
  * @implNote An older libcurl asks the resolver for localhost, which a DNS search domain can answer with another
  * machine, so the address is judged as the socket is opened.
  */
-static int configure_direct(const curl_api *api, curl_handle *curl, hop *current) {
-    curl_socket_function open_socket = open_direct_socket;
-    return !download_goes_direct(current->url) ||
-           (api->easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, open_socket) == CURLE_OK &&
-            api->easy_setopt(curl, CURLOPT_OPENSOCKETDATA, (void *)current) == CURLE_OK);
+static int configure_sockets(const curl_api *api, curl_handle *curl, hop *current) {
+    curl_socket_function opener = download_goes_direct(current->url) ? open_direct_socket : open_socket;
+    return api->easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, opener) == CURLE_OK &&
+           api->easy_setopt(curl, CURLOPT_OPENSOCKETDATA, (void *)current) == CURLE_OK;
 }
 
 static long remaining_deadline(const transfer *state, unsigned long long started) {
@@ -575,7 +617,7 @@ static int configure(const curl_api *api, curl_handle *curl, hop *current, curl_
            (download_request_is_get(request) || configure_write(api, curl, request)) &&
            api->easy_setopt(curl, CURLOPT_HEADEROPT, (long)CURLHEADER_SEPARATE) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L) == CURLE_OK &&
-           configure_proxy(api, curl, current->proxy) && configure_direct(api, curl, current) &&
+           configure_proxy(api, curl, current->proxy) && configure_sockets(api, curl, current) &&
            configure_limits(api, curl, current->state, current, started) &&
            api->easy_setopt(curl, CURLOPT_NOSIGNAL, 1L) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_USERAGENT, "download") == CURLE_OK &&
@@ -607,6 +649,11 @@ static int ended_before_its_head(const hop *current, int code) {
     return lacks_a_head(current) && (code == CURLE_OK || code == CURLE_PARTIAL_FILE);
 }
 
+static int failed_to_begin(int code) {
+    return code == CURLE_FAILED_INIT || code == CURLE_COULDNT_RESOLVE_PROXY || code == CURLE_COULDNT_RESOLVE_HOST ||
+           code == CURLE_OUT_OF_MEMORY || code == CURLE_SSL_CACERT_BADFILE;
+}
+
 static void settle_failure(const curl_api *api, curl_handle *curl, const hop *current, int code,
                            const char *error_buffer, unsigned long long started) {
     transfer *state = current->state;
@@ -617,6 +664,8 @@ static void settle_failure(const curl_api *api, curl_handle *curl, const hop *cu
         transfer_settle_cut(state, DOWNLOAD_CUT_SHORT);
     } else if (code == CURLE_OPERATION_TIMEDOUT) {
         settle_timeout(state, started);
+    } else if (current->lacked_a_socket || (failed_to_begin(code) && lacks_files_to_begin())) {
+        refuse_for_open_files(state);
     } else {
         download_refuse_unfetched(state, current->proxy,
                                   error_buffer[0] != 0 ? error_buffer : api->easy_strerror(code));
@@ -666,6 +715,10 @@ static hop_outcome settle_hop(const curl_api *api, curl_handle *curl, hop *curre
 
 static hop_outcome perform_hop_through(const curl_api *api, hop *current, unsigned long long started, char **next) {
     curl_handle *curl = api->easy_init();
+    if (curl == NULL && lacks_files_to_begin()) {
+        refuse_for_open_files(current->state);
+        return HOP_SETTLED;
+    }
     if (curl == NULL) {
         download_refuse(current->state->answer, DOWNLOAD_NETWORK_FIX, "libcurl could not start a transfer for %s",
                         current->state->shown_url);
@@ -719,7 +772,7 @@ static void take_hops(const curl_api *api, transfer *state) {
     char *current_url = NULL;
     for (int hop_index = 0; hop_index <= DOWNLOAD_MAXIMUM_REDIRECTS; hop_index++) {
         const char *url = current_url != NULL ? current_url : state->request.url;
-        hop current = {api, state, url, download_same_origin(state->request.url, url), NULL, 0, 0, 0, 0};
+        hop current = {api, state, url, download_same_origin(state->request.url, url), NULL, 0, 0, 0, 0, 0};
         char *next = NULL;
         hop_outcome outcome = perform_hop(api, &current, started, &next);
         int follows = outcome == HOP_REDIRECTED && download_may_follow(&state->request, url, next);
@@ -745,6 +798,10 @@ void download_transport_run(transfer *state) {
     const curl_api *api = load_api(&out_of_memory);
     if (api == NULL && out_of_memory) {
         download_out_of_memory(state->answer);
+        return;
+    }
+    if (api == NULL && lacks_files_to_begin()) {
+        refuse_for_open_files(state);
         return;
     }
     if (api == NULL) {

@@ -21,6 +21,30 @@ void download_mark_host_unresolved(download_answer *answer) {
     answer->host_unresolved = 1;
 }
 
+/** Whether the caller's answer has the member that ends at `end`. */
+static int answer_covers(const download_answer *answer, size_t end) {
+    return answer->size >= end;
+}
+
+void transfer_refuse_for_open_files(transfer *state, uint64_t limit) {
+    download_answer *answer = state->answer;
+    download_refuse(answer, "close what is no longer read, or raise the limit (ulimit -n)",
+                    "this process may open no more files, its limit is %llu, so %s was not reached",
+                    (unsigned long long)limit, state->shown_url);
+    if (answer_covers(answer, offsetof(download_answer, open_file_limit) + sizeof answer->open_file_limit)) {
+        answer->open_file_limit = limit;
+    }
+}
+
+static void refuse_too_large_a_head(transfer *state) {
+    download_answer *answer = state->answer;
+    download_refuse(answer, "ask the server's operator to send fewer or shorter headers",
+                    "%s answered with more than %u bytes of headers", state->shown_url, DOWNLOAD_HEAD_LIMIT);
+    if (answer_covers(answer, offsetof(download_answer, head_too_large) + sizeof answer->head_too_large)) {
+        answer->head_too_large = 1;
+    }
+}
+
 static void release_values(download_answer *answer) {
     for (size_t index = 0; answer->header_values != NULL && index < answer->header_count; index++) {
         download_release(answer->header_values[index]);
@@ -370,8 +394,7 @@ void transfer_settle_stopped(transfer *state) {
         settle_too_large(state);
         break;
     case STOP_HEAD_TOO_LARGE:
-        download_refuse(answer, "ask the server's operator to send fewer or shorter headers",
-                        "%s answered with more than %u bytes of headers", state->shown_url, DOWNLOAD_HEAD_LIMIT);
+        refuse_too_large_a_head(state);
         break;
     case STOP_HEADER_NOT_ALLOWED:
         download_refuse(answer, "ask the server's operator to mend the headers it sends",
@@ -379,7 +402,7 @@ void transfer_settle_stopped(transfer *state) {
         break;
     case STOP_BODY_WITHOUT_HEAD:
         download_refuse(answer, "ask the server's operator to answer with HTTP/1.1 or later",
-                        "%s answered with a body and no head", state->shown_url);
+                        "%s answered with a body and no final head", state->shown_url);
         break;
     case STOP_UNWRITABLE:
         answer->outcome = DOWNLOAD_UNWRITABLE;

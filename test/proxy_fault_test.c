@@ -30,7 +30,9 @@
 #define TARGET "https://target.invalid/file"
 #define NOTHING_THERE "https://127.0.0.1:1/"
 #define NOBODY NAME_NEVER_ASKED("nobody.invalid")
-#define SECRET "s3cret-of-the-proxy"
+#define SECRET_START "s3cret"
+#define SECRET SECRET_START "-of-the-proxy"
+#define NO_HOST SECRET_START "_no_host"
 #define LOGIN "user:" SECRET "@"
 #define VARIABLE "HTTPS_PROXY"
 #define SHORT_CONNECT_MILLISECONDS 700u
@@ -87,7 +89,7 @@ static const fault_case cases[] = {
      HTTP_PROXY_REFUSES, 1, DOWNLOAD_PROXY_NOT_REACHED, "http://127.0.0.1"},
     {"the system's has an encoded login", DOWNLOAD_PROXY_FROM_SYSTEM, "joe%3a" SECRET "@127.0.0.1:PORT",
      HTTP_PROXY_REFUSES, 1, DOWNLOAD_PROXY_NOT_REACHED, "http://127.0.0.1"},
-    {"the system's is no host", DOWNLOAD_PROXY_FROM_SYSTEM, SECRET "_.invalid:8080", HTTP_PROXY_REFUSES, 1,
+    {"the system's is no host", DOWNLOAD_PROXY_FROM_SYSTEM, NAME_NEVER_ASKED(NO_HOST) ":8080", HTTP_PROXY_REFUSES, 1,
      DOWNLOAD_PROXY_NOT_REACHED, ""},
 #else
     {"the variable's speaks SOCKS and takes no login", DOWNLOAD_PROXY_FROM_VARIABLE, "socks5h://" LOGIN "127.0.0.1:PORT",
@@ -171,7 +173,7 @@ static void run_case(const fault_case *one) {
     download_answer answer = fetch_through(TARGET, one->source, value,
                                            strstr(value, NOBODY) == NULL ? 0 : NAME_CONNECT_MILLISECONDS);
     if (!has_failed_as_expected(one, &answer) || answer.host_unresolved || answer.fix == NULL ||
-        !is_marked(&answer, one->fault, one->source, told) || strstr(answer.detail, SECRET) != NULL) {
+        !is_marked(&answer, one->fault, one->source, told) || strstr(answer.detail, SECRET_START) != NULL) {
         tell(one->name, &answer);
     }
     download_answer_release(&answer);

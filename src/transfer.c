@@ -30,7 +30,7 @@ static int answer_covers(const download_answer *answer, size_t end) {
 void download_refuse_for_open_files(download_answer *answer, const char *what, const char *undone) {
     uint64_t limit = download_open_file_limit();
     download_refuse(answer, "close what is no longer read, or raise the limit (ulimit -n)",
-                    "this process may open no more files, its limit is %llu, so %s %s", (unsigned long long)limit, what,
+                    "this process has too few files free, its limit is %llu, so %s %s", (unsigned long long)limit, what,
                     undone);
     if (answer_covers(answer, offsetof(download_answer, open_file_limit) + sizeof answer->open_file_limit)) {
         answer->open_file_limit = limit;

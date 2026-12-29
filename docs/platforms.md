@@ -260,8 +260,9 @@ Measured with WinHTTP of Windows 11 and libcurl 8.19.0 (2026-12-27):
   the sockets itself and hears the reason, and after a failed lookup or start asks the system whether 8 more files can
   be opened, which is what those need at once (`open_files_test`). libcurl is not loaded before those can be opened,
   since macOS's ends the whole process otherwise ("Auto configuration failed"), and a load that failed is tried again by
-  the next transfer. Another thread that takes the last file between that question and libcurl's start can still end the
-  process on macOS.
+  the next transfer. A shortage that comes while libcurl loads is told as one: glibc says it only in the text of
+  `dlerror`. Another thread that takes the last file between that question and libcurl's start can still end the process
+  on macOS.
 - **WinHTTP refuses a head past 64 KiB** (12182), which answers as the library's own limit does. In about one of 200
   requests it answers such a head as one it cannot read instead (12152), so that answer is REFUSED naming the error and
   not the limit, without the mark. libcurl takes 100 KB in one line and 300 KB in all.

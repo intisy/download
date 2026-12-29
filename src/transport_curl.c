@@ -203,44 +203,70 @@ static int resolve_all(curl_api *api) {
            resolve(handle, "curl_slist_free_all", &api->slist_free_all);
 }
 
-static void *open_named(const char *name, int *out_of_memory) {
-    errno = 0;
-    void *handle = dlopen(name, RTLD_NOW | RTLD_LOCAL);
-    *out_of_memory = *out_of_memory || (handle == NULL && errno == ENOMEM);
-    return handle;
+/** Why libcurl can or cannot be used; the first two failures pass, so the next transfer tries again. */
+typedef enum load_result {
+    LOADED,
+    LOAD_LACKED_FILES,
+    LOAD_OUT_OF_MEMORY,
+    LOAD_FAILED
+} load_result;
+
+/** Whether the loader's message gives the system's own text for `error`, the one place where glibc tells it. */
+static int message_tells(const char *message, int error) {
+    char text[128];
+    return message != NULL && strerror_r(error, text, sizeof text) == 0 && strstr(message, text) != NULL;
 }
 
-static void *open_library(int *out_of_memory) {
+static load_result open_named(const char *name, void **handle) {
+    errno = 0;
+    *handle = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+    if (*handle != NULL) {
+        return LOADED;
+    }
+    int error = errno;
+    const char *message = dlerror();
+    if (error == ENOMEM || message_tells(message, ENOMEM)) {
+        return LOAD_OUT_OF_MEMORY;
+    }
+    return error == EMFILE || message_tells(message, EMFILE) ? LOAD_LACKED_FILES : LOAD_FAILED;
+}
+
+/** Opens the first of the names that opens; a failure that passes ends the search, since that name may be there. */
+static load_result open_library(void **handle) {
     if (library_name_override != NULL) {
-        return open_named(library_name_override, out_of_memory);
+        return open_named(library_name_override, handle);
     }
-    void *handle = NULL;
-    for (size_t index = 0; handle == NULL && default_library_names[index] != NULL; index++) {
-        handle = open_named(default_library_names[index], out_of_memory);
+    load_result result = LOAD_FAILED;
+    for (size_t index = 0; result == LOAD_FAILED && default_library_names[index] != NULL; index++) {
+        result = open_named(default_library_names[index], handle);
     }
-    return handle;
+    return result;
+}
+
+static load_result start_library(void) {
+    if (lacks_files_to_begin()) {
+        return LOAD_LACKED_FILES;
+    }
+    load_result result = open_library(&loaded_api.handle);
+    if (result == LOADED && (!resolve_all(&loaded_api) || loaded_api.global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK)) {
+        dlclose(loaded_api.handle);
+        memset(&loaded_api, 0, sizeof loaded_api);
+        result = LOAD_FAILED;
+    }
+    return result == LOAD_FAILED && lacks_files_to_begin() ? LOAD_LACKED_FILES : result;
 }
 
 /**
- * libcurl's functions, loaded once; NULL when it cannot be loaded, *out_of_memory set when memory ran out.
+ * Loads libcurl's functions once and hands them out in *api, NULL unless LOADED.
  *
  * @implNote The files are asked for first: macOS's libcurl ends the whole process when its TLS library starts without one.
  */
-static const curl_api *load_api(int *out_of_memory) {
+static load_result load_api(const curl_api **api) {
     pthread_mutex_lock(&api_lock);
-    *out_of_memory = 0;
-    if (loaded_api.handle == NULL && !lacks_files_to_begin()) {
-        loaded_api.handle = open_library(out_of_memory);
-        int usable = loaded_api.handle != NULL && resolve_all(&loaded_api) &&
-                     loaded_api.global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
-        if (loaded_api.handle != NULL && !usable) {
-            dlclose(loaded_api.handle);
-            memset(&loaded_api, 0, sizeof loaded_api);
-        }
-    }
-    const curl_api *api = loaded_api.handle != NULL ? &loaded_api : NULL;
+    load_result result = loaded_api.handle != NULL ? LOADED : start_library();
+    *api = result == LOADED ? &loaded_api : NULL;
     pthread_mutex_unlock(&api_lock);
-    return api;
+    return result;
 }
 
 /** One hop's exchange: the transfer it feeds, whether its answer is a redirect to follow, and when a byte last came. */
@@ -779,23 +805,23 @@ static void take_hops(const curl_api *api, transfer *state) {
                     DOWNLOAD_MAXIMUM_REDIRECTS);
 }
 
-void download_transport_run(transfer *state) {
-    int out_of_memory = 0;
-    const curl_api *api = load_api(&out_of_memory);
-    if (api == NULL && out_of_memory) {
+static void refuse_unloaded(transfer *state, load_result result) {
+    if (result == LOAD_OUT_OF_MEMORY) {
         download_out_of_memory(state->answer);
-        return;
-    }
-    if (api == NULL && lacks_files_to_begin()) {
+    } else if (result == LOAD_LACKED_FILES) {
         refuse_for_open_files(state);
-        return;
-    }
-    if (api == NULL) {
+    } else {
         download_refuse(state->answer, MISSING_LIBCURL_FIX, "libcurl could not be loaded, so %s cannot be fetched",
                         state->shown_url);
-        return;
     }
-    if (is_supported(api, state)) {
+}
+
+void download_transport_run(transfer *state) {
+    const curl_api *api = NULL;
+    load_result result = load_api(&api);
+    if (result != LOADED) {
+        refuse_unloaded(state, result);
+    } else if (is_supported(api, state)) {
         take_hops(api, state);
     }
 }

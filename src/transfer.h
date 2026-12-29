@@ -131,7 +131,7 @@ void download_out_of_memory(download_answer *answer);
 
 void download_mark_host_unresolved(download_answer *answer);
 
-/** Refuses since this process may open no more files, so `what` `undone`, and marks the answer with the limit. */
+/** Refuses since this process has too few files free, so `what` `undone`, and marks the answer with the limit. */
 void download_refuse_for_open_files(download_answer *answer, const char *what, const char *undone);
 
 #endif

@@ -127,7 +127,7 @@ body is read, and an undeclared body is stopped at the limit. A whole fetch rese
 declared length and doubles from there as bytes arrive, so a server that declares much and sends little costs little
 (`memory_test`).
 
-**A process may open no more files than its system lets it**, and every transfer needs a few. One that lacked them is
+**A process may open no more files than its system lets it**, and every transfer needs a few. One with too few free is
 REFUSED, or UNWRITABLE where the file to write could not be made, with the limit in `open_file_limit`, 0 in every other
 answer, and never as a network that failed. A name that does not resolve is told that way too while fewer than 8 more
 files may be opened, since the resolver's answer does not tell the two apart ([platforms.md](platforms.md)).

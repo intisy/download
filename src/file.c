@@ -64,8 +64,12 @@ static transfer_stop write_bytes(void *context, const uint8_t *bytes, size_t len
     return fwrite(bytes, 1, length, partial->file) == length ? STOP_NONE : STOP_UNWRITABLE;
 }
 
-static void refuse_unwritable(download_answer *answer, const char *destination) {
-    download_refuse(answer, UNWRITABLE_FIX, "%s could not be written", destination);
+static void refuse_unwritable(download_answer *answer, const char *destination, int lacks_files) {
+    if (lacks_files) {
+        download_refuse_for_open_files(answer, destination, "could not be written");
+    } else {
+        download_refuse(answer, UNWRITABLE_FIX, "%s could not be written", destination);
+    }
     answer->outcome = DOWNLOAD_UNWRITABLE;
 }
 
@@ -148,7 +152,7 @@ static int open_partial(const char *destination, partial_file *partial, download
     if (out_of_memory) {
         download_out_of_memory(answer);
     } else {
-        refuse_unwritable(answer, destination);
+        refuse_unwritable(answer, destination, download_lacks_open_files(1));
     }
     return 0;
 }
@@ -189,6 +193,7 @@ static void settle_received(partial_file *partial, const char *destination, cons
         return;
     }
     int granted = download_grant_created_mode(partial->file, partial->path);
+    int lacks_files = granted == 0 && download_lacks_open_files(1);
     int closed = fclose(partial->file) == 0;
     partial->file = NULL;
     if (granted < 0) {
@@ -196,14 +201,14 @@ static void settle_received(partial_file *partial, const char *destination, cons
         return;
     }
     if (granted == 0 || !closed) {
-        refuse_unwritable(answer, destination);
+        refuse_unwritable(answer, destination, lacks_files);
         return;
     }
     int moved = move_into_place(partial, destination, answer->sha256);
     if (moved < 0) {
         download_out_of_memory(answer);
     } else if (moved == 0) {
-        refuse_unwritable(answer, destination);
+        refuse_unwritable(answer, destination, download_lacks_open_files(1));
     }
 }
 

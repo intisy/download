@@ -17,7 +17,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -150,11 +149,10 @@ static const char *const default_library_names[] = {"libcurl.so.4", "libcurl.so"
  * libcurl, loaded and initialised on first use and kept for the life of the process.
  *
  * @implNote Every access goes through load_api, which holds api_lock, so any thread may fetch, and curl_global_init,
- * which is not thread safe on older libraries, runs once under it. An absent library is remembered too, so a machine
- * without it pays one failed dlopen.
+ * which is not thread safe on older libraries, runs once under it. A load that failed is not remembered: what kept it,
+ * as a lack of files or of memory or a package not yet installed, passes, and cannot be told for certain afterwards.
  */
 static curl_api loaded_api;
-static int load_attempted;
 static const char *library_name_override;
 static pthread_mutex_t api_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -165,36 +163,24 @@ void download_curl_use_library(const char *library_name) {
         dlclose(loaded_api.handle);
     }
     memset(&loaded_api, 0, sizeof loaded_api);
-    load_attempted = 0;
     library_name_override = library_name;
     pthread_mutex_unlock(&api_lock);
 }
 #endif
 
 /**
- * Whether this process may open fewer than FILES_TO_BEGIN more files, which is what a lookup, a transfer's start and
- * libcurl itself need at once: a pair of sockets, the resolver's own, its files and the certificates.
+ * Whether this process may open fewer files than a lookup, a transfer's start and libcurl itself need at once: a pair
+ * of sockets, the resolver's own, its files and the certificates.
  *
  * @implNote Neither libcurl nor the resolver tells that reason from any other, and what they opened is closed again by
  * the time they answer, so it is asked of the system.
  */
 static int lacks_files_to_begin(void) {
-    int opened[FILES_TO_BEGIN];
-    int count = 0;
-    while (count < FILES_TO_BEGIN && (opened[count] = open("/dev/null", O_RDONLY | O_CLOEXEC)) >= 0) {
-        count++;
-    }
-    int lacks = count < FILES_TO_BEGIN && errno == EMFILE;
-    while (count > 0) {
-        close(opened[--count]);
-    }
-    return lacks;
+    return download_lacks_open_files(FILES_TO_BEGIN);
 }
 
 static void refuse_for_open_files(transfer *state) {
-    struct rlimit files = {0, 0};
-    getrlimit(RLIMIT_NOFILE, &files);
-    transfer_refuse_for_open_files(state, (uint64_t)files.rlim_cur);
+    download_refuse_for_open_files(state->answer, state->shown_url, "was not reached");
 }
 
 static int resolve(void *handle, const char *symbol, void *slot) {
@@ -236,17 +222,15 @@ static void *open_library(int *out_of_memory) {
 }
 
 /**
- * libcurl's functions, loaded once; NULL when it cannot be loaded, *out_of_memory set when memory ran out. Neither that
- * nor a lack of files is remembered, since either passes.
+ * libcurl's functions, loaded once; NULL when it cannot be loaded, *out_of_memory set when memory ran out.
  *
  * @implNote The files are asked for first: macOS's libcurl ends the whole process when its TLS library starts without one.
  */
 static const curl_api *load_api(int *out_of_memory) {
     pthread_mutex_lock(&api_lock);
     *out_of_memory = 0;
-    if (!load_attempted && !lacks_files_to_begin()) {
+    if (loaded_api.handle == NULL && !lacks_files_to_begin()) {
         loaded_api.handle = open_library(out_of_memory);
-        load_attempted = loaded_api.handle != NULL || (!*out_of_memory && !lacks_files_to_begin());
         int usable = loaded_api.handle != NULL && resolve_all(&loaded_api) &&
                      loaded_api.global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
         if (loaded_api.handle != NULL && !usable) {

@@ -56,7 +56,8 @@ download_test(environment_proxy_test download_test_hooks http_fixture.c)
 download_give_fake_curl(environment_proxy_test)
 
 if(NOT WIN32)
-    download_test(open_files_test download_test_hooks http_fixture.c)
+    download_test(open_files_test download_test_hooks http_fixture.c scratch.c)
+    target_compile_definitions(open_files_test PRIVATE DOWNLOAD_TEST_SCRATCH="${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 
 if(WIN32)

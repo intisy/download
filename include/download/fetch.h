@@ -123,9 +123,10 @@ typedef enum download_cut {
  * final answer sent; `header_values` holds one value per name the request asked for, in its order, NULL for one not
  * sent. `body` is the body a whole fetch took into memory. `host_unresolved` marks a REFUSED answer whose host name did
  * not resolve; `already_stored` a store answer served without a transfer. The first shape ends there, and a member
- * appended since is filled only where `size` covers it. `open_file_limit` marks a REFUSED answer that needed one more
- * file or socket than this process may open: it is that limit, which a system may set as low as 256, and 0 for any
- * other answer; Windows sets none. `head_too_large` is 1 for a REFUSED answer whose headers passed DOWNLOAD_HEAD_LIMIT.
+ * appended since is filled only where `size` covers it. `open_file_limit` marks a REFUSED or UNWRITABLE answer that
+ * needed one more file or socket than this process may open: it is that limit, which a system may set as low as 256,
+ * and 0 for any other answer; Windows sets none. A name that does not resolve while fewer than 8 more files may be
+ * opened carries that mark and not `host_unresolved`, since no system tells the two apart there. `head_too_large` is 1 for a REFUSED answer whose headers passed DOWNLOAD_HEAD_LIMIT.
  * Everything allocated is released with download_answer_release.
  */
 typedef struct download_answer {

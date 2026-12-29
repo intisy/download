@@ -1,5 +1,7 @@
 #include "cancel_internal.h"
+#include "certificate.h"
 #include "hooks.h"
+#include "kept_session_windows.h"
 #include "memory_internal.h"
 #include "proxy.h"
 #include "request.h"
@@ -293,13 +295,13 @@ static int is_option_refused(int first_refusal) {
     return refused_sign_in_options >= first_refusal;
 }
 
-static HINTERNET open_session(int direct) {
+static HINTERNET open_session(int direct, const wchar_t *agent) {
     if (!direct && system_proxy_stand_in != NULL) {
-        return WinHttpOpen(L"download", WINHTTP_ACCESS_TYPE_NAMED_PROXY, system_proxy_stand_in,
+        return WinHttpOpen(agent, WINHTTP_ACCESS_TYPE_NAMED_PROXY, system_proxy_stand_in,
                            system_bypass_stand_in, WINHTTP_FLAG_ASYNC);
     }
     DWORD access = direct ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
-    return WinHttpOpen(L"download", access, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
+    return WinHttpOpen(agent, access, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
 }
 #else
 static int resolve_as_told(HINTERNET request) {
@@ -332,9 +334,9 @@ static int is_option_refused(int first_refusal) {
  * @implNote A session that is not direct takes the proxy the user's system settings name, a PAC script or WPAD
  * included (Windows 8.1 and later), which is what lets a machine behind a corporate proxy fetch.
  */
-static HINTERNET open_session(int direct) {
+static HINTERNET open_session(int direct, const wchar_t *agent) {
     DWORD access = direct ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
-    return WinHttpOpen(L"download", access, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
+    return WinHttpOpen(agent, access, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
 }
 #endif
 
@@ -379,6 +381,8 @@ static char *request_headers(const download_request *request, int is_authorized)
     length = append_line(headers, size, length, "If-Modified-Since: ", request->last_modified);
     length = append_line(headers, size, length, "Authorization: ", authorization);
     length = append_line(headers, size, length, "Content-Type: ", request->content_type);
+    length = append_line(headers, size, length, "Content-Length: ",
+                         download_request_tells_an_empty_body(request) ? "0" : NULL);
     length = append_lines(headers, size, length, request->header_lines);
     append_lines(headers, size, length, secret);
     return headers;
@@ -541,8 +545,8 @@ static char *redirect_target(HINTERNET handle, const wchar_t *current, int *out_
 
 /**
  * One hop's asynchronous calls: WinHTTP's completion callback records each call's result and signals `completed`,
- * `connected` once the request itself is on its way, and `closed` once the request handle is gone; a token's stop
- * signals `stop`. The headers and the read buffer the calls were given live here until `closed`.
+ * `connected` once the request itself is on its way, and `closed` once the request handle is gone; WinHTTP signals
+ * `left` once the session's last callback has returned, and a token's stop `stop`. The headers and the read buffer the calls were given live here until `closed`.
  *
  * @implNote The transfer's own thread opens, uses and closes every handle, and nothing else ever closes one: a stop,
  * the idle deadline and the overall deadline end a wait, and the thread then closes the handle itself. So no handle
@@ -553,10 +557,16 @@ typedef struct hop_io {
     HANDLE completed;
     HANDLE connected;
     HANDLE closed;
+    HANDLE left;
     HANDLE stop;
     DWORD error;
     DWORD bytes;
+    DWORD certificate_flags;
     int callback_set;
+    int tells_when_left;
+    SRWLOCK place_lock;
+    wchar_t looked_up[DOWNLOAD_HOST_LIMIT];
+    int was_connected;
     wchar_t *headers;
     uint8_t *chunk;
 } hop_io;
@@ -565,6 +575,23 @@ static void record_completion(hop_io *io, DWORD error, DWORD bytes) {
     io->error = error;
     io->bytes = bytes;
     SetEvent(io->completed);
+}
+
+/** Stands for a host too long to be one, whose cut could show a login: nothing follows its last @. */
+#define UNREADABLE_HOST L"@"
+
+/** @implNote The place is read while a call that ran out of time may still be connecting, so a lock keeps it whole. */
+static void record_looked_up(hop_io *io, const wchar_t *name) {
+    AcquireSRWLockExclusive(&io->place_lock);
+    wcscpy_s(io->looked_up, DOWNLOAD_HOST_LIMIT, wcslen(name) < DOWNLOAD_HOST_LIMIT ? name : UNREADABLE_HOST);
+    io->was_connected = 0;
+    ReleaseSRWLockExclusive(&io->place_lock);
+}
+
+static void record_connected(hop_io *io) {
+    AcquireSRWLockExclusive(&io->place_lock);
+    io->was_connected = 1;
+    ReleaseSRWLockExclusive(&io->place_lock);
 }
 
 static void CALLBACK on_status(HINTERNET handle, DWORD_PTR context, DWORD status, LPVOID information, DWORD length) {
@@ -577,6 +604,12 @@ static void CALLBACK on_status(HINTERNET handle, DWORD_PTR context, DWORD status
         record_completion(io, ERROR_SUCCESS, 0);
     } else if (status == WINHTTP_CALLBACK_STATUS_SENDING_REQUEST) {
         SetEvent(io->connected);
+    } else if (status == WINHTTP_CALLBACK_STATUS_RESOLVING_NAME) {
+        record_looked_up(io, information);
+    } else if (status == WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER) {
+        record_connected(io);
+    } else if (status == WINHTTP_CALLBACK_STATUS_SECURE_FAILURE) {
+        io->certificate_flags = *(const DWORD *)information;
     } else if (status == WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE) {
         record_completion(io, ERROR_SUCCESS, *(const DWORD *)information);
     } else if (status == WINHTTP_CALLBACK_STATUS_READ_COMPLETE) {
@@ -598,14 +631,15 @@ static int start_io(hop_io *io) {
     io->completed = CreateEventW(NULL, FALSE, FALSE, NULL);
     io->connected = CreateEventW(NULL, TRUE, FALSE, NULL);
     io->closed = CreateEventW(NULL, TRUE, FALSE, NULL);
+    io->left = CreateEventW(NULL, TRUE, FALSE, NULL);
     io->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
     io->chunk = download_allocate(READ_CHUNK);
-    return io->completed != NULL && io->connected != NULL && io->closed != NULL && io->stop != NULL &&
-           io->chunk != NULL;
+    return io->completed != NULL && io->connected != NULL && io->closed != NULL && io->left != NULL &&
+           io->stop != NULL && io->chunk != NULL;
 }
 
 static void end_io(hop_io *io) {
-    HANDLE events[] = {io->completed, io->connected, io->closed, io->stop};
+    HANDLE events[] = {io->completed, io->connected, io->closed, io->left, io->stop};
     for (size_t index = 0; index < sizeof events / sizeof events[0]; index++) {
         if (events[index] != NULL) {
             CloseHandle(events[index]);
@@ -719,8 +753,34 @@ typedef struct hop {
     const hop_proxy *proxy;
 } hop;
 
+/**
+ * Copies the proxy the hop left through into seen, the system's own with the host WinHTTP told; 0 when it left through
+ * none. *was_connected tells whether the proxy took the connection.
+ *
+ * @implNote WinHTTP never says that the system's settings gave it a proxy, but the one name it looks up is then not the
+ * url's.
+ */
+static int proxy_left_through(hop *current, hop_proxy *seen, int *was_connected) {
+    hop_io *io = &current->io;
+    wchar_t looked_up[DOWNLOAD_HOST_LIMIT];
+    AcquireSRWLockExclusive(&io->place_lock);
+    memcpy(looked_up, io->looked_up, sizeof looked_up);
+    *was_connected = io->was_connected;
+    ReleaseSRWLockExclusive(&io->place_lock);
+    *seen = *current->proxy;
+    if (seen->way != PROXY_OF_THE_SYSTEM) {
+        return seen->way == PROXY_NAMED;
+    }
+    if (looked_up[0] == 0 || _wcsicmp(looked_up, current->parts->host) == 0) {
+        return 0;
+    }
+    return WideCharToMultiByte(CP_UTF8, 0, looked_up, -1, seen->host, sizeof seen->host, NULL, NULL) != 0;
+}
+
 /** Settles a wait that ended without its call completing: the token's stop or one of the three deadlines. */
-static void settle_wait(transfer *state, wait_end end) {
+static void settle_wait(transfer *state, hop *current, wait_end end) {
+    hop_proxy proxy;
+    int was_connected;
     if (end == WAIT_STOPPED) {
         state->stop = STOP_CANCELLED;
         transfer_settle_stopped(state);
@@ -728,6 +788,9 @@ static void settle_wait(transfer *state, wait_end end) {
         transfer_settle_timed_out(state, end == WAIT_IDLE      ? DOWNLOAD_CUT_IDLE
                                          : end == WAIT_CONNECT ? DOWNLOAD_CUT_CONNECT
                                                                : DOWNLOAD_CUT_DEADLINE);
+        if (proxy_left_through(current, &proxy, &was_connected) && !was_connected) {
+            download_blame_unreached_proxy(state, &proxy);
+        }
     }
 }
 
@@ -742,7 +805,7 @@ static call_end finish_call(transfer *state, hop *current, BOOL called, DWORD *e
     }
     wait_end end = wait_for(&current->io, state, current->deadline, current->connect_deadline);
     if (end != WAIT_COMPLETED) {
-        settle_wait(state, end);
+        settle_wait(state, current, end);
         return CALL_ENDED;
     }
     *error = current->io.error;
@@ -874,6 +937,37 @@ static int add_request_headers(transfer *state, hop *current) {
     return is_added;
 }
 
+/** The faults WinHTTP's flags tell; 0 when they tell of the connection and of no certificate. */
+static unsigned certificate_faults(DWORD flags) {
+    const DWORD unacceptable = WINHTTP_CALLBACK_STATUS_FLAG_CERT_REV_FAILED | WINHTTP_CALLBACK_STATUS_FLAG_INVALID_CERT |
+                               WINHTTP_CALLBACK_STATUS_FLAG_CERT_REVOKED | WINHTTP_CALLBACK_STATUS_FLAG_CERT_WRONG_USAGE;
+    return ((flags & WINHTTP_CALLBACK_STATUS_FLAG_INVALID_CA) != 0 ? DOWNLOAD_CERTIFICATE_UNTRUSTED : 0u) |
+           ((flags & WINHTTP_CALLBACK_STATUS_FLAG_CERT_DATE_INVALID) != 0 ? DOWNLOAD_CERTIFICATE_OUT_OF_DATE : 0u) |
+           ((flags & WINHTTP_CALLBACK_STATUS_FLAG_CERT_CN_INVALID) != 0 ? DOWNLOAD_CERTIFICATE_OF_ANOTHER_NAME : 0u) |
+           ((flags & unacceptable) != 0 ? DOWNLOAD_CERTIFICATE_UNACCEPTABLE : 0u);
+}
+
+static int is_connection_error(DWORD error) {
+    return error == ERROR_WINHTTP_CANNOT_CONNECT || error == ERROR_WINHTTP_NAME_NOT_RESOLVED;
+}
+
+static void refuse_unanswered(transfer *state, hop *current, DWORD error) {
+    hop_proxy proxy;
+    int was_connected;
+    unsigned faults = error == ERROR_WINHTTP_SECURE_FAILURE ? certificate_faults(current->io.certificate_flags) : 0;
+    if (faults != 0) {
+        char reason[48];
+        snprintf(reason, sizeof reason, "WinHTTP flags 0x%lx", (unsigned long)current->io.certificate_flags);
+        download_refuse_certificate(state, current->url, CERTIFICATE_OF_THE_SERVER, faults, reason);
+    } else if (is_connection_error(error) && proxy_left_through(current, &proxy, &was_connected) && !was_connected) {
+        char reason[48];
+        snprintf(reason, sizeof reason, "WinHTTP error %lu", (unsigned long)error);
+        download_refuse_unreached_proxy(state, &proxy, reason);
+    } else {
+        refuse_error(state, current->proxy, error);
+    }
+}
+
 /** Sends the request and waits for its head; 1 when the head is there, 0 with the answer settled. */
 static int send_and_receive(transfer *state, hop *current) {
     const download_request *request = &state->request;
@@ -897,9 +991,9 @@ static int send_and_receive(transfer *state, hop *current) {
         sent = finish_call(state, current, WinHttpReceiveResponse(current->handle, NULL), &error);
     }
     if (sent == CALL_FAILED && error == ERROR_WINHTTP_TIMEOUT) {
-        transfer_settle_timed_out(state, DOWNLOAD_CUT_CONNECT);
+        settle_wait(state, current, WAIT_CONNECT);
     } else if (sent == CALL_FAILED) {
-        refuse_error(state, current->proxy, error);
+        refuse_unanswered(state, current, error);
     }
     return sent == CALL_DONE && !deadline_struck_at(state, DOWNLOAD_CLOSE_AFTER_RECEIVE);
 }
@@ -993,7 +1087,10 @@ static int came_over_tls(const hop *current) {
 static int read_head(transfer *state, hop *current) {
     long status = status_of(current->handle);
     if (!came_over_tls(current)) {
-        download_refuse_tunnel(state, current->proxy, status);
+        hop_proxy proxy;
+        int was_connected;
+        proxy_left_through(current, &proxy, &was_connected);
+        download_refuse_tunnel(state, &proxy, status);
         return 0;
     }
     int out_of_memory = 0;
@@ -1074,15 +1171,29 @@ static void allow_fast_fallback(HINTERNET session) {
     }
 }
 
-static int open_handles(const download_request *request, hop *current, winhttp_handles *handles) {
+/**
+ * Has WinHTTP tell when no thread of its own is inside this module's callback any more. A Windows that does not know
+ * the option leaves the last moments of a callback unwatched.
+ *
+ * @implNote A callback that has signalled still has to return, and a DLL unloaded right after its request took the code
+ * away under it: the process crashed once in about 5,000 unloads.
+ */
+static void ask_when_callbacks_have_left(HINTERNET session, hop_io *io) {
+    io->tells_when_left = WinHttpSetOption(session, WINHTTP_OPTION_UNLOAD_NOTIFY_EVENT, &io->left, sizeof io->left);
+}
+
+static int open_handles(const download_request *request, int names_the_library, hop *current,
+                        winhttp_handles *handles) {
     wchar_t method[METHOD_CAPACITY];
     wide_method(request, method, METHOD_CAPACITY);
     memset(handles, 0, sizeof *handles);
-    handles->session = open_session(current->proxy->way != PROXY_OF_THE_SYSTEM);
+    handles->session = open_session(current->proxy->way != PROXY_OF_THE_SYSTEM,
+                                    names_the_library ? L"" DOWNLOAD_USER_AGENT : NULL);
     if (handles->session == NULL || !set_timeouts(handles->session, request)) {
         return 0;
     }
     allow_fast_fallback(handles->session);
+    ask_when_callbacks_have_left(handles->session, &current->io);
     handles->connection = WinHttpConnect(handles->session, current->parts->host, current->parts->port, 0);
     if (handles->connection == NULL) {
         return 0;
@@ -1100,7 +1211,8 @@ static int open_handles(const download_request *request, hop *current, winhttp_h
     current->io.callback_set =
         WinHttpSetStatusCallback(handles->request, on_status,
                                  WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_HANDLES |
-                                     WINHTTP_CALLBACK_FLAG_SEND_REQUEST,
+                                     WINHTTP_CALLBACK_FLAG_SEND_REQUEST | WINHTTP_CALLBACK_FLAG_SECURE_FAILURE |
+                                     WINHTTP_CALLBACK_FLAG_RESOLVE_NAME | WINHTTP_CALLBACK_FLAG_CONNECT_TO_SERVER,
                                  0) != WINHTTP_INVALID_STATUS_CALLBACK;
     if (!current->io.callback_set || !disable_redirects(handles->request) ||
         !resolve_as_told(handles->request)) {
@@ -1111,7 +1223,7 @@ static int open_handles(const download_request *request, hop *current, winhttp_h
                                         use_proxy(current->proxy, handles->request, &handles->out_of_memory));
 }
 
-/** Closes the hop's handles, waiting for the request handle's last callback before anything it touches goes. */
+/** Closes the hop's handles, waiting for the last callback before anything it touches, or its own code, goes. */
 static void close_handles(winhttp_handles *handles, hop_io *io) {
     if (handles->request != NULL) {
         WinHttpCloseHandle(handles->request);
@@ -1124,6 +1236,9 @@ static void close_handles(winhttp_handles *handles, hop_io *io) {
     }
     if (handles->session != NULL) {
         WinHttpCloseHandle(handles->session);
+        if (io->tells_when_left) {
+            WaitForSingleObject(io->left, INFINITE);
+        }
     }
 }
 
@@ -1163,7 +1278,7 @@ static void take_hop_through(transfer *state, hop *current) {
     memset(&handles, 0, sizeof handles);
     if (!start_io(&current->io)) {
         download_out_of_memory(state->answer);
-    } else if (!open_handles(&state->request, current, &handles)) {
+    } else if (!open_handles(&state->request, state->consumer.names_the_library, current, &handles)) {
         refuse_unopened(state, current, &handles, GetLastError());
     } else {
         exchange(state, current);
@@ -1221,5 +1336,6 @@ static void take_hops(transfer *state) {
 }
 
 void download_transport_run(transfer *state) {
+    download_keep_session();
     take_hops(state);
 }

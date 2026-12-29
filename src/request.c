@@ -2,6 +2,7 @@
 #include "address.h"
 #include "headers.h"
 #include "hooks.h"
+#include "proxy.h"
 #include "text.h"
 #include "transfer.h"
 #include "url.h"
@@ -35,6 +36,13 @@ int download_request_is_get(const download_request *request) {
 
 int download_request_is_head(const download_request *request) {
     return strcmp(download_request_method(request), "HEAD") == 0;
+}
+
+int download_request_tells_an_empty_body(const download_request *request) {
+    const char *method = download_request_method(request);
+    int is_told_without_one = strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0;
+    return request->body_length == 0 && !download_request_is_head(request) &&
+           (request->body != NULL || is_told_without_one);
 }
 
 static int is_method_text(const char *method) {
@@ -238,6 +246,7 @@ int download_request_is_usable(const download_request *request, const char *show
                         "name the proxy as http://host:port, its host a name or an address, with a user and password "
                         "both or neither, for an https url whose host is not this machine's loopback",
                         "the proxy the request for %s names is not usable", shown_url);
+        download_mark_unusable_proxy(answer, request->proxy);
         return 0;
     }
     return 1;

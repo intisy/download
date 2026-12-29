@@ -30,11 +30,28 @@ static int answer_covers(const download_answer *answer, size_t end) {
 void download_refuse_for_open_files(download_answer *answer, const char *what, const char *undone) {
     uint64_t limit = download_open_file_limit();
     download_refuse(answer, "close what is no longer read, or raise the limit (ulimit -n)",
-                    "this process may open no more files, its limit is %llu, so %s %s", (unsigned long long)limit, what,
+                    "this process has too few files free, its limit is %llu, so %s %s", (unsigned long long)limit, what,
                     undone);
     if (answer_covers(answer, offsetof(download_answer, open_file_limit) + sizeof answer->open_file_limit)) {
         answer->open_file_limit = limit;
     }
+}
+
+void download_mark_certificate(download_answer *answer, unsigned faults) {
+    if (answer_covers(answer, offsetof(download_answer, certificate_faults) + sizeof answer->certificate_faults)) {
+        answer->certificate_faults = faults;
+    }
+}
+
+void download_mark_proxy(download_answer *answer, download_proxy_fault fault, download_proxy_source source,
+                         const char *variable, const char *proxy) {
+    if (!answer_covers(answer, offsetof(download_answer, proxy) + sizeof answer->proxy)) {
+        return;
+    }
+    answer->proxy_fault = fault;
+    answer->proxy_source = source;
+    snprintf(answer->proxy_variable, sizeof answer->proxy_variable, "%s", variable == NULL ? "" : variable);
+    snprintf(answer->proxy, sizeof answer->proxy, "%s", proxy);
 }
 
 static void refuse_too_large_a_head(transfer *state) {

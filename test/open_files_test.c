@@ -41,10 +41,14 @@ static void take_every_file(void) {
     CHECK(taken_count < OPEN_FILE_LIMIT);
 }
 
-static void give_every_file_back(void) {
-    while (taken_count > 0) {
+static void give_files_back(size_t count) {
+    while (count-- > 0 && taken_count > 0) {
         close(taken[--taken_count]);
     }
+}
+
+static void give_every_file_back(void) {
+    give_files_back(taken_count);
 }
 
 static download_answer fetch(const char *url) {
@@ -54,17 +58,23 @@ static download_answer fetch(const char *url) {
     return answer;
 }
 
-static void expect_refused_for_the_limit(const char *url) {
+/** Asks with only `free_files` files free: fewer than a transfer needs, though this process may still open those. */
+static void expect_refused_with_files_free(const char *url, size_t free_files) {
     take_every_file();
+    give_files_back(free_files);
     download_answer answer = fetch(url);
     give_every_file_back();
     if (answer.outcome != DOWNLOAD_REFUSED || answer.open_file_limit != OPEN_FILE_LIMIT || answer.host_unresolved ||
-        strstr(answer.detail, "its limit is 64") == NULL || strstr(answer.fix, "ulimit") == NULL) {
+        strstr(answer.detail, "too few files free, its limit is 64") == NULL || strstr(answer.fix, "ulimit") == NULL) {
         fprintf(stderr, "%s: outcome %d, limit %llu, unresolved %d: %s\n", url, (int)answer.outcome,
                 (unsigned long long)answer.open_file_limit, answer.host_unresolved, answer.detail);
         check_failures++;
     }
     download_answer_release(&answer);
+}
+
+static void expect_refused_for_the_limit(const char *url) {
+    expect_refused_with_files_free(url, 0);
 }
 
 static void expect_received(const char *url) {
@@ -130,6 +140,7 @@ static void a_file_that_cannot_be_made_names_the_limit(const char *url) {
 
 #if !defined(__APPLE__)
 static atomic_int is_churning;
+static atomic_int called_missing;
 
 static void open_and_close_files(void *argument) {
     int opened[OPEN_FILE_LIMIT];
@@ -149,6 +160,9 @@ static void fetch_from_nobody(void *argument) {
     (void)argument;
     download_answer answer = fetch("http://127.0.0.1:1/");
     CHECK(answer.outcome == DOWNLOAD_REFUSED);
+    if (strstr(answer.detail, "could not be loaded") != NULL) {
+        atomic_fetch_add(&called_missing, 1);
+    }
     download_answer_release(&answer);
 }
 
@@ -179,6 +193,10 @@ static void a_load_that_failed_is_tried_again(const char *url) {
         load_while_files_come_and_go();
         expect_received(url);
     }
+    if (atomic_load(&called_missing) > 0) {
+        fprintf(stderr, "a libcurl that is there was called missing %d times\n", atomic_load(&called_missing));
+        check_failures++;
+    }
 }
 #endif
 
@@ -192,10 +210,12 @@ int main(void) {
     CHECK(setrlimit(RLIMIT_NOFILE, &files) == 0);
     http_fixture *server = http_fixture_start(&route, 1);
     url_of(url, sizeof url, "127.0.0.1", http_fixture_port(server), "/small");
+    expect_refused_with_files_free(url, 7);
+    expect_refused_with_files_free(url, 1);
     expect_refused_for_the_limit(url);
     expect_received(url);
     expect_refused_for_the_limit(url);
-    expect_refused_for_the_limit("https://name.invalid/");
+    expect_refused_for_the_limit("https://" NAME_NEVER_ASKED("nobody.invalid") "/");
     an_unreachable_server_is_not_taken_for_the_limit();
     an_answer_of_the_first_shape_is_not_written_past_its_end(url);
     expect_received(url);

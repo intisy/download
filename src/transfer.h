@@ -23,14 +23,18 @@ typedef enum transfer_stop {
     STOP_IDLE
 } transfer_stop;
 
+#define DOWNLOAD_USER_AGENT "download"
+
 /**
  * What takes an answer's head and body: memory, a file or the caller's stream. `takes_every_status` is set for a
- * stream, which hears the body of any final status; the others take a 2xx body only. `header`, NULL for one that wants
- * none, hears each header of the final answer before `head`.
+ * stream, which hears the body of any final status; the others take a 2xx body only. `names_the_library` is set for a
+ * whole fetch, which sends DOWNLOAD_USER_AGENT where the caller names none; a stream may carry someone else's request.
+ * `header`, NULL for one that wants none, hears each header of the final answer before `head`.
  */
 typedef struct transfer_consumer {
     void *context;
     int takes_every_status;
+    int names_the_library;
     transfer_stop (*head)(void *context, long status, const char *const *values, size_t count, int declared_known,
                           uint64_t declared);
     transfer_stop (*bytes)(void *context, const uint8_t *bytes, size_t length);
@@ -131,7 +135,17 @@ void download_out_of_memory(download_answer *answer);
 
 void download_mark_host_unresolved(download_answer *answer);
 
-/** Refuses since this process may open no more files, so `what` `undone`, and marks the answer with the limit. */
+/** Marks the answer with the faults of a refused certificate, where the caller's answer has the member. */
+void download_mark_certificate(download_answer *answer, unsigned faults);
+
+/**
+ * Marks the answer with `fault`, a download_proxy_fault, of the proxy that `source` named, through `variable` or NULL,
+ * and that is at `proxy`, empty when it has no address; where the caller's answer has the members.
+ */
+void download_mark_proxy(download_answer *answer, download_proxy_fault fault, download_proxy_source source,
+                         const char *variable, const char *proxy);
+
+/** Refuses since this process has too few files free, so `what` `undone`, and marks the answer with the limit. */
 void download_refuse_for_open_files(download_answer *answer, const char *what, const char *undone);
 
 #endif

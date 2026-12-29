@@ -112,7 +112,12 @@ url differently from the transfer that sends it.
   with the settled answer before the call returns. Any of the first three answering STOP ends the transfer as
   STOPPED_BY_SINK. A `download_cancel` token (`cancel.h`) stopped from any thread ends it as CANCELLED; a host binds
   its own cancellation by calling `download_cancel_stop` from it. A token serves one transfer at a time, and a second
-  transfer naming a token in use is refused. Trailers after a chunked body are not read as headers.
+  transfer naming a token in use is refused. **With a libcurl before 7.87, such as that of Ubuntu 22.04, a stop and a
+  deadline wait for a name lookup that has begun**, until the resolver gives up. Trailers after a chunked body are not read as headers.
+
+**A DLL that carries the library may be unloaded once its last request has answered**, but on a Windows that does not
+know `WINHTTP_OPTION_UNLOAD_NOTIFY_EVENT` an unload right after an answer may still crash the process, seldom
+([platforms.md](platforms.md)).
 
 Every answer carries `bytes` and `sha256` of the body taken, and the final answer's `etag` and `last_modified`.
 
@@ -127,10 +132,34 @@ body is read, and an undeclared body is stopped at the limit. A whole fetch rese
 declared length and doubles from there as bytes arrive, so a server that declares much and sends little costs little
 (`memory_test`).
 
-**A process may open no more files than its system lets it**, and every transfer needs a few. One that lacked them is
+**A process may open no more files than its system lets it**, and every transfer needs a few. One with too few free is
 REFUSED, or UNWRITABLE where the file to write could not be made, with the limit in `open_file_limit`, 0 in every other
 answer, and never as a network that failed. A name that does not resolve is told that way too while fewer than 8 more
 files may be opened, since the resolver's answer does not tell the two apart ([platforms.md](platforms.md)).
+
+**A certificate the system refuses is told as one**: the answer is REFUSED with every fault the system named in
+`certificate_faults`, 0 in every other answer, and its `detail` and `fix` say which and what to do.
+
+| fault | what it means | what helps |
+|---|---|---|
+| `DOWNLOAD_CERTIFICATE_UNTRUSTED` | its issuer is unknown here, as a company's or a self-made one is | first checking that the certificate is that server's own; then, where no other fault is told, installing the issuer's certificate in the system's store, by whoever trusts it |
+| `DOWNLOAD_CERTIFICATE_OUT_OF_DATE` | expired, or not valid yet | this machine's date, or a new certificate |
+| `DOWNLOAD_CERTIFICATE_OF_ANOTHER_NAME` | it does not name the host asked for | the right name, or a certificate that has it |
+| `DOWNLOAD_CERTIFICATE_UNACCEPTABLE` | refused for anything else | a corrected certificate |
+
+There is no way to have a refused certificate accepted: no option, no variable. `detail` names the url the certificate
+was shown for, after a redirect the redirect's, and says so when it is an https proxy's own
+([platforms.md](platforms.md#what-each-stack-tells-of-a-refused-certificate)).
+
+## What a request carries
+
+**A stream sends no header its caller did not name**, but for `Host`, `Connection` and the framing of a body: no
+`User-Agent`, `Accept` or `Expect`, so a request that passes through someone else's stays as it was. A whole fetch into
+memory, a file or the store is the library's own errand and says `User-Agent: download` where the caller names none, since
+some servers refuse a request without one. `Accept` and `Expect` are added for nobody (`bare_request_test`).
+
+**An empty body is not a missing one**: `body` set with `body_length` 0 sends `Content-Length: 0` with every method that
+may carry a body. `body` NULL sends none, except for POST and PUT, which say 0 either way, as HTTP asks of them.
 
 ## Response headers by name
 
@@ -185,6 +214,21 @@ own applies: the variables `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` on every sy
 Windows the system's settings, a PAC script's or WPAD's included. Plain http and this machine take none. How the variables
 are read is in [platforms.md](platforms.md); one that cannot be read refuses the request instead of sending it directly.
 A proxy the system or a variable names is held to the same tunnel rules.
+
+**A proxy that failed is told as one**, and never as the server: `proxy_fault` says why, 0 in every other answer.
+
+| fault | what it means |
+|---|---|
+| `DOWNLOAD_PROXY_UNUSABLE` | the value names no proxy this system can use; nothing was sent |
+| `DOWNLOAD_PROXY_NOT_REACHED` | its name is unknown, or it did not take the connection; the answer is CUT_OFF when a time limit ended the try |
+| `DOWNLOAD_PROXY_WANTS_SIGN_IN` | it answered 407, or a SOCKS proxy took no login: none was given, or not that one |
+| `DOWNLOAD_PROXY_REFUSED_TUNNEL` | it refused the tunnel with any other status, which may be about the server |
+
+`proxy_source` says who named it: the request, a variable, whose name is in `proxy_variable`, or the system. `proxy` is
+its address as `scheme://host:port` and never holds a login. It is empty where no host can be read, since such a value may
+be a password, and has no port for the system's own proxy, which Windows does not tell. A proxy that
+takes the connection and then stays silent or hangs up gets no mark, since the server behind it may be the reason; one
+whose certificate was refused has `certificate_faults` instead (`proxy_fault_test`).
 
 **The Windows user's sign-in** is handed to no server, whatever its scheme, host or place on a bypass list, and to no
 proxy a request names, which gets the credentials given with it and nothing else: a proxy may come from any list. The

@@ -55,6 +55,9 @@ void download_windows_wake_late(int late);
 
 #include <wchar.h>
 
+/** Makes the session kept for the whole process fail to open `count` times. */
+void download_windows_refuse_kept_session(int count);
+
 /** Makes WinHTTP seem to refuse to go over to IPv4 early, as an older Windows does; 0 restores it. */
 void download_windows_refuse_fast_fallback(int refused);
 

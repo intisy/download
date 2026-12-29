@@ -166,6 +166,59 @@ pausing 700 ms between parts, the first part reached the sink well before the la
 - **libcurl has no idle option** (its low-speed limit is an average over seconds), so the idle deadline and the token
   are checked in the transfer-info callback, which libcurl calls at least once a second while it waits and on every
   read while bytes flow. A stop therefore lands within about a second on libcurl and at once on WinHTTP.
+- **libcurl waits for a lookup it has started**, even once the request was stopped or its deadline has passed, until the
+  resolver gives up. `CURLOPT_QUICK_EXIT` (7.87.0) has it leave the lookup's thread behind instead: with a lookup that
+  took 6 s, a stop after 0.5 s was answered after 0.8 s and a deadline of 0.5 s after 0.5 s, both after 6.0 s without
+  the option (8.5.0, 2026-12-29, `silent_lookup_test`). The thread ends with its lookup and releases what it holds, read
+  in the sources of 7.87.0, 8.5.0, 8.14.1, 8.16.0 to 8.18.0 and 8.24.0-rc3. An older libcurl, such as that of Ubuntu 22.04, still waits.
+
+- **WinHTTP leaves a lookup behind by itself.** A lookup is pending there and holds no thread, and closing the request
+  does not wait for it: with one that never ends, a stop and a deadline after 0.5 s were answered after about 0.5 s, for
+  the url's name and for the system proxy's (2026-12-29, `pending_lookup_test`). A PAC file that took 6 s to arrive held
+  WinHTTP's own resolver no longer than its closing either; that was measured on the resolver alone, not on a request,
+  which takes a PAC file from the system's settings only. A lookup call that itself blocked instead of staying
+  pending would hold the request until it returned: 6.0 s with one made to.
+
+## What each stack tells of a refused certificate
+
+Seen 2026-12-29 with certificates of a test's own issuer (`certificate_test`): Windows 11 build 26300, libcurl 8.5.0 with
+OpenSSL 3.0.13.
+
+- **WinHTTP names every fault at once**, in the flags of its secure failure callback: an expired certificate of an
+  unknown issuer is told as both. The error itself, 12175, is the same for all of them.
+- **libcurl names the first fault it meets alone**, the issuer before the dates and both before the name. The first two
+  are read from `CURLINFO_SSL_VERIFYRESULT`, whose numbers are OpenSSL's and LibreSSL's, the name from libcurl's text,
+  the one place where it stands. A libcurl on another TLS library ends as UNACCEPTABLE with libcurl's own text.
+- **The test trusts its issuer on Linux alone**, by handing libcurl that file in place of the system's, so a good
+  certificate and the faults behind an unknown issuer are seen there. Nothing is installed on any system.
+
+## The session kept open on Windows
+
+Each time the last WinHTTP session of a process closes after a request, WinHTTP leaves one event handle behind for good.
+A request opens and closes a session of its own, so 300 requests one after another left 299 handles. The library
+therefore keeps one more session open (`kept_session_windows.c`). Measured 2026-12-29 on Windows 11 build 26300 and held
+by `kept_session_test`:
+
+| what | handles without it | with it |
+|---|---|---|
+| 300 requests | +299 | 0 |
+| 1000 times: a DLL with the library loaded, one request, unloaded | +1004 | +4 |
+| 300 requests of a second copy, the first one unloaded | +308 | +4 |
+
+- **It is opened by the first request and never closed**, neither by an unload nor in `DllMain`: Windows takes it back
+  with the process. Closing it on an unload would leave the very handle it saves.
+- **All copies of the library in a process share one.** The copy that opens it says so in the process's own atom table,
+  which no other process can read or write. Copies whose first requests come at the same moment open one each. WinHTTP
+  itself is pinned, since the session outlives the DLL that opened it; that DLL still unloads.
+- **Nothing passes between requests through it**: no request is made with it, and WinHTTP holds cookies, connections,
+  proxies and sign-ins per session. A cookie set by each answer came back in no request.
+- **When it cannot be opened** the request goes on without it and the next one tries again.
+- **A DLL may be unloaded as soon as its last request has answered.** WinHTTP's thread could still be returning from the
+  library's callback then, and died in the code just taken away: 4 times in about 27,000 loads on a busy PC. Each
+  request now waits until the session's last callback has returned (`WINHTTP_OPTION_UNLOAD_NOTIFY_EVENT`): none in 36,000.
+  A Windows that does not know the option keeps the gap.
+- **At rest it costs nothing that shows**: 45 s after 20 requests a process had 190 handles, 9 threads and 2.1 MB with
+  it, 207, 10 and 2.3 MB without.
 
 ## What the stacks keep in freed memory
 
@@ -215,6 +268,13 @@ Measured with WinHTTP of Windows 11 and libcurl 8.19.0 (2026-12-27):
   `User-Agent`, `Accept`, `Authorization` and others) included. libcurl drops a line `X-A:` without a word and sends
   `X-A:` for `X-A;`, so the library writes the second (`transport_test`). Only an empty `Connection` is left out, by
   WinHTTP and by libcurl 8.18.0, while 8.5.0 sends it (measured 2026-12-28).
+- **What each adds unasked** (measured 2026-12-29): libcurl `Accept: */*`, and `Expect: 100-continue` for a body past
+  1 MB, which waits up to a second for leave; both are withheld. WinHTTP says `Content-Length: 0` for a POST and a PUT
+  without a body and for no other method.
+- **What each tells of a proxy that failed** (measured 2026-12-29): WinHTTP never says that the system's settings gave
+  it a proxy, but it looks up one name, and that is then the proxy's and not the url's. libcurl says it for a named proxy
+  by its error codes, and since 7.73 why a SOCKS proxy refused; an older one tells a refused login as any refusal.
+  Whether a proxy took the connection before a time limit is read from the socket as it closes.
 - **What breaks the rules of HTTP**: WinHTTP refuses by itself (12152) a name with a carriage return, a zero byte, a
   blank or a letter past ASCII inside, an empty one, and a value with a control character. libcurl hands all of them on
   but the zero byte, so the library holds the rule itself (`answer_head_test`). A blank between a name and
@@ -232,11 +292,14 @@ Measured with WinHTTP of Windows 11 and libcurl 8.19.0 (2026-12-27):
   the sockets itself and hears the reason, and after a failed lookup or start asks the system whether 8 more files can
   be opened, which is what those need at once (`open_files_test`). libcurl is not loaded before those can be opened,
   since macOS's ends the whole process otherwise ("Auto configuration failed"), and a load that failed is tried again by
-  the next transfer. Another thread that takes the last file between that question and libcurl's start can still end the
-  process on macOS.
+  the next transfer. A shortage that comes while libcurl loads is told as one: glibc says it only in the text of
+  `dlerror`. Another thread that takes the last file between that question and libcurl's start can still end the process
+  on macOS.
 - **WinHTTP refuses a head past 64 KiB** (12182), which answers as the library's own limit does. In about one of 200
   requests it answers such a head as one it cannot read instead (12152), so that answer is REFUSED naming the error and
-  not the limit, without the mark. libcurl takes 100 KB in one line and 300 KB in all.
+  not the limit, without the mark. libcurl takes 100 KB in one line and 300 KB in all, so a
+  longer line ends the transfer before the library sees it, as code 100, or in 8.5.0 as a lack of memory, 27. Once the
+  status line has come either is told as the library's own limit; a status line that long is told as libcurl tells it.
 - **A connection that closes inside the head** libcurl reports as a success, or as a body cut short when the length had
   come (8.5.0 and 8.18.0), so the library refuses every answer whose head did not end. Closed between the two bytes of
   the blank line, it hands over the lone carriage return from 8.18.0 on, which ends no head. WinHTTP refuses it by itself

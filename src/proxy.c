@@ -10,6 +10,7 @@
 
 #define IPV6_TEXT_LIMIT 64
 #define SCHEME_END "://"
+#define PROXY_TOLD_SIZE (DOWNLOAD_PROXY_SIZE + 48)
 #define ENCODING "written as %40, %3A, %2F and %25 where it is @, :, / or %"
 #define VALUE_FIX                                                                                                      \
     "set the variable to http://host:port, or http://user:password@host:port with every character of the two " ENCODING \
@@ -245,6 +246,65 @@ static int read_value(hop_proxy *proxy) {
     return read_place(place, scheme->port, proxy);
 }
 
+static download_proxy_source source_of(const hop_proxy *proxy) {
+    return proxy->way != PROXY_NAMED  ? DOWNLOAD_PROXY_FROM_SYSTEM
+           : proxy->variable != NULL ? DOWNLOAD_PROXY_FROM_VARIABLE
+                                     : DOWNLOAD_PROXY_FROM_REQUEST;
+}
+
+static const char *namer_of(const hop_proxy *proxy) {
+    return proxy->way != PROXY_NAMED ? "the system" : proxy->variable != NULL ? proxy->variable : "the request";
+}
+
+/**
+ * The host in what a stack told as one, or an empty text when none can be read.
+ *
+ * @implNote WinHTTP hands out all before the port of the system's proxy as its host, a login without a colon included.
+ */
+static const char *host_alone(const char *told) {
+    const char *login_end = strrchr(told, '@');
+    const char *host = login_end == NULL ? told : login_end + 1;
+    return download_read_host(host, strlen(host)).kind == HOST_INVALID ? "" : host;
+}
+
+/**
+ * Writes the proxy into shown, of DOWNLOAD_PROXY_SIZE bytes, without its login, and answers shown: empty when it has no
+ * host that can be read. Whatever an answer tells of a proxy's address goes through here.
+ */
+static const char *show_proxy(const hop_proxy *proxy, char *shown) {
+    const char *scheme = proxy->scheme != NULL ? proxy->scheme : schemes[0].name;
+    const char *host = host_alone(proxy->host);
+    shown[0] = 0;
+    if (host[0] != 0 && proxy->port != 0) {
+        snprintf(shown, DOWNLOAD_PROXY_SIZE, "%s" SCHEME_END "%s:%u", scheme, host, proxy->port);
+    } else if (host[0] != 0) {
+        snprintf(shown, DOWNLOAD_PROXY_SIZE, "%s" SCHEME_END "%s", scheme, host);
+    }
+    return shown;
+}
+
+/** Writes the proxy and who names it into told, of PROXY_TOLD_SIZE bytes, and answers told. */
+static const char *tell_proxy(const hop_proxy *proxy, char *told) {
+    char shown[DOWNLOAD_PROXY_SIZE];
+    show_proxy(proxy, shown);
+    snprintf(told, PROXY_TOLD_SIZE, shown[0] == 0 ? "the proxy %s%s names" : "the proxy %s, which %s names,", shown,
+             namer_of(proxy));
+    return told;
+}
+
+static void mark(const transfer *state, const hop_proxy *proxy, download_proxy_fault fault) {
+    char shown[DOWNLOAD_PROXY_SIZE];
+    download_mark_proxy(state->answer, fault, source_of(proxy), proxy->variable, show_proxy(proxy, shown));
+}
+
+void download_mark_unusable_proxy(download_answer *answer, const char *proxy) {
+    char shown[DOWNLOAD_PROXY_SIZE];
+    hop_proxy named;
+    memset(&named, 0, sizeof named);
+    download_split_proxy(proxy, named.host, sizeof named.host, &named.port);
+    download_mark_proxy(answer, DOWNLOAD_PROXY_UNUSABLE, DOWNLOAD_PROXY_FROM_REQUEST, NULL, show_proxy(&named, shown));
+}
+
 /** Whether the stack can send the user and the password; 0 with the answer settled when it cannot. */
 static int takes_credentials(const transfer *state, const hop_proxy *proxy) {
     if (download_transport_takes_credential(proxy->user) && download_transport_takes_credential(proxy->password)) {
@@ -256,19 +316,23 @@ static int takes_credentials(const transfer *state, const hop_proxy *proxy) {
                             "written as its UTF-8 bytes, such as %C3%A9, or to http://host:port";
     download_refuse(state->answer, fix, "%s holds a user or a password that is not UTF-8, so %s was not sent",
                     proxy->variable == NULL ? "the request's proxy" : proxy->variable, state->shown_url);
+    mark(state, proxy, DOWNLOAD_PROXY_UNUSABLE);
     return 0;
 }
 
 static int take_variable(const transfer *state, hop_proxy *proxy) {
     if (!read_value(proxy)) {
+        proxy->way = PROXY_NAMED;
         download_refuse(state->answer, VALUE_FIX, "%s holds no proxy's address that can be read, so %s was not sent",
                         proxy->variable, state->shown_url);
+        mark(state, proxy, DOWNLOAD_PROXY_UNUSABLE);
         return 0;
     }
     if (!download_transport_takes_proxy(proxy->scheme)) {
         download_refuse(state->answer, "set the variable to an http proxy, http://host:port, or leave it empty",
                         "%s names a %s proxy, which this system has no way to speak to, so %s was not sent",
                         proxy->variable, proxy->scheme, state->shown_url);
+        mark(state, proxy, DOWNLOAD_PROXY_UNUSABLE);
         return 0;
     }
     return takes_credentials(state, proxy);
@@ -334,17 +398,46 @@ static const char *credentials_fix(const hop_proxy *proxy) {
 }
 
 void download_refuse_tunnel(const transfer *state, const hop_proxy *proxy, long status) {
-    const char *name = proxy->variable != NULL     ? proxy->variable
-                       : proxy->way == PROXY_NAMED ? state->request.proxy
-                                                   : "the system";
-    const char *names = proxy->variable == NULL && proxy->way == PROXY_NAMED ? "" : " names";
+    char told[PROXY_TOLD_SIZE];
     const char *reason = status != 407         ? ""
                          : proxy->user != NULL ? ": it did not take the user and password it was given"
                                                : ": it asks for a user and a password";
     download_refuse(state->answer,
                     status == 407 ? credentials_fix(proxy) : "check that the proxy accepts a CONNECT tunnel to this host",
-                    "the proxy %s%s refused the tunnel to %s with status %ld%s", name, names, state->shown_url, status,
+                    "%s refused the tunnel to %s with status %ld%s", tell_proxy(proxy, told), state->shown_url, status,
                     reason);
+    mark(state, proxy, status == 407 ? DOWNLOAD_PROXY_WANTS_SIGN_IN : DOWNLOAD_PROXY_REFUSED_TUNNEL);
+}
+
+void download_refuse_by_proxy(const transfer *state, const hop_proxy *proxy, int wants_sign_in, const char *reason) {
+    char told[PROXY_TOLD_SIZE];
+    download_refuse(state->answer,
+                    wants_sign_in ? credentials_fix(proxy) : "check that the proxy lets this machine reach that host",
+                    "%s refused to carry %s: %s", tell_proxy(proxy, told), state->shown_url, reason);
+    mark(state, proxy, wants_sign_in ? DOWNLOAD_PROXY_WANTS_SIGN_IN : DOWNLOAD_PROXY_REFUSED_TUNNEL);
+}
+
+static const char *unreached_fix(const hop_proxy *proxy) {
+    return proxy->way != PROXY_NAMED ? "check the network and the proxy in the system's settings, then try again"
+           : proxy->variable != NULL
+               ? "check the network and the proxy the variable names, then try again"
+               : "check the network and the proxy the request names, then try again";
+}
+
+void download_refuse_unreached_proxy(const transfer *state, const hop_proxy *proxy, const char *reason) {
+    char told[PROXY_TOLD_SIZE];
+    download_refuse(state->answer, unreached_fix(proxy), "%s could not be fetched: %s was not reached: %s",
+                    state->shown_url, tell_proxy(proxy, told), reason);
+    mark(state, proxy, DOWNLOAD_PROXY_NOT_REACHED);
+}
+
+void download_blame_unreached_proxy(const transfer *state, const hop_proxy *proxy) {
+    char told[PROXY_TOLD_SIZE];
+    download_answer *answer = state->answer;
+    size_t length = strlen(answer->detail);
+    snprintf(answer->detail + length, sizeof answer->detail - length, ": %s was not reached", tell_proxy(proxy, told));
+    answer->fix = unreached_fix(proxy);
+    mark(state, proxy, DOWNLOAD_PROXY_NOT_REACHED);
 }
 
 void download_refuse_unfetched(const transfer *state, const hop_proxy *proxy, const char *reason) {

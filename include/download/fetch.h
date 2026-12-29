@@ -20,6 +20,8 @@ extern "C" {
 
 /** Room for the longest detail whole: two urls as a detail tells them, 1024 bytes each, and what is said of them. */
 #define DOWNLOAD_DETAIL_SIZE 2304
+#define DOWNLOAD_PROXY_SIZE 280
+#define DOWNLOAD_PROXY_VARIABLE_SIZE 16
 /** The most an answer's headers may take, each counted as its name, its value and 4 bytes; a longer head is REFUSED. */
 #define DOWNLOAD_HEAD_LIMIT 65536u
 #define DOWNLOAD_NETWORK_FIX "check the network, then try again"
@@ -29,10 +31,14 @@ extern "C" {
  * One request. `url` is https, or plain http to `localhost`, `127.0.0.1` or `[::1]` alone, which is sent straight there
  * past any proxy the system or the environment names, but for what `user_listed` adds. `method` NULL is GET, otherwise 1 to 16 capital letters; a GET
  * carries no body, and a HEAD answer is taken without one. `body` with `body_length` and `content_type` are what a write sends.
+ * A `body` that is not NULL with a `body_length` of 0 is an empty one and sends `Content-Length: 0` with any method that
+ * may carry a body; a NULL `body` sends none, except for POST and PUT, which say 0.
  * `header_lines`, NULL-terminated whole `Name: value` lines, are sent on every hop, so they may not carry
  * Authorization, Proxy-Authorization or Cookie. No line may carry Content-Length or Transfer-Encoding, which the
  * library sends itself. `authorization` is the whole value of an Authorization header.
- * A header whose value is empty is sent so; NULL sends none.
+ * A header whose value is empty is sent so; NULL sends none. A stream sends no header of the library's own beyond what a
+ * connection needs, since its request may be someone else's; a whole fetch into memory, a file or the store sends
+ * `User-Agent: download` where the caller names none.
  * `etag` and `last_modified` are validators a previous answer carried. `deadline_milliseconds` bounds the whole
  * transfer, `idle_milliseconds` the wait for any next byte, and `connect_milliseconds` the connection (0 is 15
  * seconds, never past the deadline); 0 sets none for the first two, at least one of them must be set, and none may
@@ -116,6 +122,28 @@ typedef enum download_cut {
     DOWNLOAD_CUT_CONNECT
 } download_cut;
 
+/** Why the system refused a certificate; one can have several faults at once. */
+typedef enum download_certificate_fault {
+    DOWNLOAD_CERTIFICATE_UNTRUSTED = 1,
+    DOWNLOAD_CERTIFICATE_OUT_OF_DATE = 2,
+    DOWNLOAD_CERTIFICATE_OF_ANOTHER_NAME = 4,
+    DOWNLOAD_CERTIFICATE_UNACCEPTABLE = 8
+} download_certificate_fault;
+
+/** Why the proxy failed a request, before the server was asked. */
+typedef enum download_proxy_fault {
+    DOWNLOAD_PROXY_UNUSABLE = 1,
+    DOWNLOAD_PROXY_NOT_REACHED = 2,
+    DOWNLOAD_PROXY_WANTS_SIGN_IN = 3,
+    DOWNLOAD_PROXY_REFUSED_TUNNEL = 4
+} download_proxy_fault;
+
+typedef enum download_proxy_source {
+    DOWNLOAD_PROXY_FROM_REQUEST = 1,
+    DOWNLOAD_PROXY_FROM_VARIABLE = 2,
+    DOWNLOAD_PROXY_FROM_SYSTEM = 3
+} download_proxy_source;
+
 /**
  * What a transfer found. STATUS carries the final status; CUT_OFF its `cut`, and `declared` for a body cut short;
  * TOO_LARGE a body past the byte limit, refused before reading when `declared_known`; REFUSED and the other failures a
@@ -126,7 +154,13 @@ typedef enum download_cut {
  * appended since is filled only where `size` covers it. `open_file_limit` marks a REFUSED or UNWRITABLE answer that
  * needed one more file or socket than this process may open: it is that limit, which a system may set as low as 256,
  * and 0 for any other answer; Windows sets none. A name that does not resolve while fewer than 8 more files may be
- * opened carries that mark and not `host_unresolved`, since no system tells the two apart there. `head_too_large` is 1 for a REFUSED answer whose headers passed DOWNLOAD_HEAD_LIMIT.
+ * opened carries that mark and not `host_unresolved`, since no system tells the two apart there. `head_too_large` is 1 for
+ * a REFUSED answer whose headers passed DOWNLOAD_HEAD_LIMIT. `certificate_faults` holds every download_certificate_fault
+ * the system told of the certificate of the server, or of an https proxy, for a REFUSED answer that failed on it, and 0
+ * for any other answer; libcurl tells the first fault it finds alone. `proxy_fault` is the one download_proxy_fault a
+ * REFUSED or CUT_OFF answer failed on, and 0 for any other answer; `proxy_source` is then the download_proxy_source that
+ * named the proxy, `proxy_variable` the variable's name for one that did, and `proxy` the proxy as `scheme://host:port`,
+ * never with its login: without the port for the system's own, and empty for a value no address can be read from.
  * Everything allocated is released with download_answer_release.
  */
 typedef struct download_answer {
@@ -149,6 +183,11 @@ typedef struct download_answer {
     int already_stored;
     uint64_t open_file_limit;
     uint64_t head_too_large;
+    uint64_t certificate_faults;
+    uint64_t proxy_fault;
+    uint64_t proxy_source;
+    char proxy_variable[DOWNLOAD_PROXY_VARIABLE_SIZE];
+    char proxy[DOWNLOAD_PROXY_SIZE];
 } download_answer;
 
 /**

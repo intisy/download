@@ -18,6 +18,7 @@
 
 #define HEARD_LIMIT 90000u
 #define VALUE_THAT_FITS 60000
+#define ONE_MEGABYTE 1048576
 #define VALUE_PAST_THE_LIMIT 65536
 #define THE_WHOLE_BODY HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL
 #define ELSEWHERE "http://127.0.0.1:9/elsewhere"
@@ -37,6 +38,7 @@ static heard listener;
 static char long_value[VALUE_PAST_THE_LIMIT + 64];
 static char fitting_value[VALUE_THAT_FITS + 64];
 static char many_headers[80000];
+static char endless_value[ONE_MEGABYTE + 64];
 
 static download_verdict hear_header(void *context, const char *name, const char *value) {
     heard *one = context;
@@ -288,7 +290,7 @@ static void a_trailer_is_no_header(unsigned short port) {
 }
 
 static void a_head_past_the_limit_is_refused_unheard(unsigned short port) {
-    static const char *const paths[] = {"/long", "/many"};
+    static const char *const paths[] = {"/long", "/many", "/endless"};
     for (size_t index = 0; index < sizeof paths / sizeof paths[0]; index++) {
         download_answer answer = stream_path(port, paths[index], 0);
         expect_head_refused(&answer, paths[index]);
@@ -437,6 +439,7 @@ static const http_route routes[] = {
     {"/fits", 200, fitting_value, "ok", 2, THE_WHOLE_BODY},
     {"/long", 200, long_value, "ok", 2, THE_WHOLE_BODY},
     {"/many", 200, many_headers, "ok", 2, THE_WHOLE_BODY},
+    {"/endless", 200, endless_value, "ok", 2, THE_WHOLE_BODY},
     {"/start", 302, "X-First: yes\r\nLocation: /landing\r\n", "", 0, THE_WHOLE_BODY},
     {"/landing", 200, "X-Landed: yes\r\n", "ok", 2, THE_WHOLE_BODY},
     {"/cut-in-status-line", AS_WRITTEN("HTTP/1.1 200")},
@@ -455,6 +458,7 @@ static const http_route routes[] = {
 };
 
 static void write_long_headers(void) {
+    snprintf(endless_value, sizeof endless_value, "X-Endless: %0*d\r\n", ONE_MEGABYTE, 0);
     snprintf(long_value, sizeof long_value, "X-Long: %0*d\r\n", VALUE_PAST_THE_LIMIT, 0);
     snprintf(fitting_value, sizeof fitting_value, "X-Long: %0*d\r\n", VALUE_THAT_FITS, 0);
     size_t length = 0;

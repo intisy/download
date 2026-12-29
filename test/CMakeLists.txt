@@ -69,6 +69,10 @@ if(NOT WIN32 AND NOT APPLE)
     set_target_properties(silent_lookup_test PROPERTIES ENABLE_EXPORTS ON)
 endif()
 
+if(WIN32 AND CMAKE_SYSTEM_PROCESSOR STREQUAL "AMD64")
+    download_test(pending_lookup_test download_test_hooks http_fixture.c)
+endif()
+
 if(WIN32)
     download_test(system_proxy_test download_test_hooks http_fixture.c)
 

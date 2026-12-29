@@ -172,6 +172,13 @@ pausing 700 ms between parts, the first part reached the sink well before the la
   the option (8.5.0, 2026-12-29, `silent_lookup_test`). The thread ends with its lookup and releases what it holds, read
   in the sources of 7.87.0, 8.5.0, 8.14.1, 8.16.0 to 8.18.0 and 8.24.0-rc3. An older libcurl, such as that of Ubuntu 22.04, still waits.
 
+- **WinHTTP leaves a lookup behind by itself.** A lookup is pending there and holds no thread, and closing the request
+  does not wait for it: with one that never ends, a stop and a deadline after 0.5 s were answered after about 0.5 s, for
+  the url's name and for the system proxy's (2026-12-29, `pending_lookup_test`). A PAC file that took 6 s to arrive held
+  WinHTTP's own resolver no longer than its closing either; that was measured on the resolver alone, not on a request,
+  which takes a PAC file from the system's settings only. A lookup call that itself blocked instead of staying
+  pending would hold the request until it returned: 6.0 s with one made to.
+
 ## What each stack tells of a refused certificate
 
 Seen 2026-12-29 with certificates of a test's own issuer (`certificate_test`): Windows 11 build 26300, libcurl 8.5.0 with

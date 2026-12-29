@@ -112,7 +112,12 @@ url differently from the transfer that sends it.
   with the settled answer before the call returns. Any of the first three answering STOP ends the transfer as
   STOPPED_BY_SINK. A `download_cancel` token (`cancel.h`) stopped from any thread ends it as CANCELLED; a host binds
   its own cancellation by calling `download_cancel_stop` from it. A token serves one transfer at a time, and a second
-  transfer naming a token in use is refused. Trailers after a chunked body are not read as headers.
+  transfer naming a token in use is refused. **With a libcurl before 7.87, such as that of Ubuntu 22.04, a stop and a
+  deadline wait for a name lookup that has begun**, until the resolver gives up. Trailers after a chunked body are not read as headers.
+
+**A DLL that carries the library may be unloaded once its last request has answered**, but on a Windows that does not
+know `WINHTTP_OPTION_UNLOAD_NOTIFY_EVENT` an unload right after an answer may still crash the process, seldom
+([platforms.md](platforms.md)).
 
 Every answer carries `bytes` and `sha256` of the body taken, and the final answer's `etag` and `last_modified`.
 

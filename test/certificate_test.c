@@ -79,15 +79,6 @@ FILE *fopen64(const char *restrict path, const char *restrict mode) {
 }
 #endif
 
-static unsigned short free_port(void) {
-    static const http_route route = {"/", 200, NULL, "", 0, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL};
-    http_fixture *fixture = http_fixture_start(&route, 1);
-    unsigned short port = http_fixture_port(fixture);
-    free(http_fixture_stop(fixture));
-    http_fixture_free(fixture);
-    return port;
-}
-
 static void fetch(const char *url, download_answer *answer) {
     download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, 65536);
     download_fetch_into_memory(&request, answer);
@@ -111,7 +102,7 @@ static download_answer fetch_once_it_listens(const char *url) {
 static download_answer fetch_from_a_server_with(const char *certificate) {
     char arguments[256];
     char url[64];
-    unsigned port = free_port();
+    unsigned port = http_free_port();
     snprintf(arguments, sizeof arguments, "s_server -quiet -www -accept 127.0.0.1:%u -cert %s -key server.key", port,
              certificate);
     snprintf(url, sizeof url, "https://localhost:%u/", port);
@@ -138,7 +129,7 @@ static void an_answer_without_the_member_is_not_written_past_its_end(void) {
     download_answer answer = empty_answer();
     char url[64];
     char arguments[256];
-    unsigned port = free_port();
+    unsigned port = http_free_port();
     snprintf(arguments, sizeof arguments, "s_server -quiet -www -accept 127.0.0.1:%u -cert good.pem -key server.key", port);
     snprintf(url, sizeof url, "https://localhost:%u/", port);
     openssl_program *server = openssl_start(arguments);

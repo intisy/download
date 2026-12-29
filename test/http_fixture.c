@@ -676,6 +676,24 @@ static http_fixture *new_fixture(void) {
     return fixture;
 }
 
+unsigned short http_free_port(void) {
+    http_fixture *unserved = new_fixture();
+    unsigned short port = 0;
+#if defined(_WIN32)
+    WSADATA data;
+    WSAStartup(MAKEWORD(2, 2), &data);
+#endif
+    if (open_listener(unserved)) {
+        port = unserved->port;
+        close_socket(unserved->listener);
+    }
+#if defined(_WIN32)
+    WSACleanup();
+#endif
+    free(unserved);
+    return port;
+}
+
 http_fixture *http_fixture_start(const http_route *routes, size_t count) {
     http_fixture *fixture = new_fixture();
     if (fixture == NULL) {

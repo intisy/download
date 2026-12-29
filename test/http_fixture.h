@@ -97,6 +97,14 @@ void http_fixture_free(http_fixture *fixture);
 /** Whether length bytes hold needle anywhere. */
 int http_bytes_contain(const unsigned char *bytes, size_t length, const char *needle);
 
+/**
+ * A loopback port nothing listens on, for a program to take.
+ *
+ * @implNote Never connected to: a connection's end stays on its port for a minute, and Linux refuses the port to a
+ * listener for so long.
+ */
+unsigned short http_free_port(void);
+
 void http_pause(unsigned milliseconds);
 
 unsigned long long http_now_milliseconds(void);

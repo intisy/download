@@ -215,7 +215,7 @@ int main(void) {
     expect_refused_for_the_limit(url);
     expect_received(url);
     expect_refused_for_the_limit(url);
-    expect_refused_for_the_limit("https://name.invalid/");
+    expect_refused_for_the_limit("https://" NAME_NEVER_ASKED("nobody.invalid") "/");
     an_unreachable_server_is_not_taken_for_the_limit();
     an_answer_of_the_first_shape_is_not_written_past_its_end(url);
     expect_received(url);

@@ -9,6 +9,14 @@
 /** The deadline of a request whose test is not about time: long enough for any PC, so it ends only one that hangs. */
 #define NOT_TIMED_MILLISECONDS 60000u
 
+#define LABEL_OF_59 "a2345678901234567890123456789012345678901234567890123456789."
+
+/**
+ * A name of 254 characters that ends in `end`, a literal of 14. No DNS name may be so long, so every resolver answers
+ * by itself that there is none and asks no server.
+ */
+#define NAME_NEVER_ASKED(end) LABEL_OF_59 LABEL_OF_59 LABEL_OF_59 LABEL_OF_59 end
+
 static inline download_request request_for(const char *url, unsigned deadline_milliseconds) {
     download_request request;
     memset(&request, 0, sizeof request);

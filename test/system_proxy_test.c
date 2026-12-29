@@ -259,8 +259,8 @@ static void the_variables_win_over_the_system_proxy(void) {
     snprintf(url, sizeof url, "http://127.0.0.1:%u", (unsigned)http_fixture_port(other));
     set_variable("HTTPS_PROXY", "");
     CHECK(connections_to_the_system_proxy(TUNNELLED_URL, NULL, detail) > 0);
-    set_variable("NO_PROXY", "tunnel-target.invalid");
-    CHECK(connections_to_the_system_proxy(TUNNELLED_URL, NULL, detail) == 0);
+    set_variable("NO_PROXY", "target.invalid");
+    CHECK(connections_to_the_system_proxy("https://" NAME_NEVER_ASKED("target.invalid") "/", NULL, detail) == 0);
     set_variable("NO_PROXY", NULL);
     set_variable("HTTPS_PROXY", "no proxy");
     CHECK(connections_to_the_system_proxy(TUNNELLED_URL, NULL, detail) == 0);

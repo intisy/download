@@ -23,10 +23,12 @@
 /**
  * @file
  * What an answer says of a proxy that failed: which one, never with its login, who named it and why. PORT in a value
- * stands for the port of the fixture, which is closed again before a case that is not to reach it.
+ * stands for the port of the fixture, which is closed again before a case that is not to reach it. No name here is one a
+ * DNS server is asked for.
  */
 
-#define TARGET "https://target.invalid/file"
+#define TARGET "https://" NAME_NEVER_ASKED("target.invalid") "/file"
+#define NOBODY NAME_NEVER_ASKED("nobody.invalid")
 #define SECRET "s3cret-of-the-proxy"
 #define LOGIN "user:" SECRET "@"
 #define VARIABLE "HTTPS_PROXY"
@@ -50,8 +52,8 @@ static const fault_case cases[] = {
      DOWNLOAD_PROXY_REFUSED_TUNNEL, "http://127.0.0.1:PORT"},
     {"the request's is not there", DOWNLOAD_PROXY_FROM_REQUEST, "http://127.0.0.1:PORT", HTTP_PROXY_REFUSES, 1,
      DOWNLOAD_PROXY_NOT_REACHED, "http://127.0.0.1:PORT"},
-    {"the request's has a name nobody knows", DOWNLOAD_PROXY_FROM_REQUEST, "http://proxy.invalid:8080",
-     HTTP_PROXY_REFUSES, 1, DOWNLOAD_PROXY_NOT_REACHED, "http://proxy.invalid:8080"},
+    {"the request's has a name nobody knows", DOWNLOAD_PROXY_FROM_REQUEST, "http://" NOBODY ":8080",
+     HTTP_PROXY_REFUSES, 1, DOWNLOAD_PROXY_NOT_REACHED, "http://" NOBODY ":8080"},
     {"the request's is no address", DOWNLOAD_PROXY_FROM_REQUEST, "http://" LOGIN "127.0.0.1:PORT", HTTP_PROXY_REFUSES,
      0, DOWNLOAD_PROXY_UNUSABLE, ""},
     {"the variable's wants a sign-in", DOWNLOAD_PROXY_FROM_VARIABLE, "http://127.0.0.1:PORT",
@@ -62,8 +64,8 @@ static const fault_case cases[] = {
      DOWNLOAD_PROXY_REFUSED_TUNNEL, "http://127.0.0.1:PORT"},
     {"the variable's is not there", DOWNLOAD_PROXY_FROM_VARIABLE, "http://" LOGIN "127.0.0.1:PORT", HTTP_PROXY_REFUSES,
      1, DOWNLOAD_PROXY_NOT_REACHED, "http://127.0.0.1:PORT"},
-    {"the variable's has a name nobody knows", DOWNLOAD_PROXY_FROM_VARIABLE, "http://" LOGIN "proxy.invalid:8080",
-     HTTP_PROXY_REFUSES, 1, DOWNLOAD_PROXY_NOT_REACHED, "http://proxy.invalid:8080"},
+    {"the variable's has a name nobody knows", DOWNLOAD_PROXY_FROM_VARIABLE, "http://" LOGIN NOBODY ":8080",
+     HTTP_PROXY_REFUSES, 1, DOWNLOAD_PROXY_NOT_REACHED, "http://" NOBODY ":8080"},
     {"the variable's is no address", DOWNLOAD_PROXY_FROM_VARIABLE, "no " SECRET, HTTP_PROXY_REFUSES, 0,
      DOWNLOAD_PROXY_UNUSABLE, ""},
 #if defined(_WIN32)
@@ -75,8 +77,8 @@ static const fault_case cases[] = {
      DOWNLOAD_PROXY_REFUSED_TUNNEL, "http://127.0.0.1"},
     {"the system's is not there", DOWNLOAD_PROXY_FROM_SYSTEM, "127.0.0.1:PORT", HTTP_PROXY_REFUSES, 1,
      DOWNLOAD_PROXY_NOT_REACHED, "http://127.0.0.1"},
-    {"the system's has a name nobody knows", DOWNLOAD_PROXY_FROM_SYSTEM, "proxy.invalid:8080", HTTP_PROXY_REFUSES, 1,
-     DOWNLOAD_PROXY_NOT_REACHED, "http://proxy.invalid"},
+    {"the system's has a name nobody knows", DOWNLOAD_PROXY_FROM_SYSTEM, NOBODY ":8080", HTTP_PROXY_REFUSES, 1,
+     DOWNLOAD_PROXY_NOT_REACHED, "http://" NOBODY},
     {"the system's has a login without a colon", DOWNLOAD_PROXY_FROM_SYSTEM, SECRET "@127.0.0.1:PORT", HTTP_PROXY_REFUSES,
      1, DOWNLOAD_PROXY_NOT_REACHED, "http://127.0.0.1"},
     {"the system's has a domain's login", DOWNLOAD_PROXY_FROM_SYSTEM, "joe\\" SECRET "@127.0.0.1:PORT",
@@ -105,7 +107,7 @@ static void with_port(char *filled, size_t capacity, const char *text, unsigned 
 
 static void name_system_proxy(const char *value) {
 #if defined(_WIN32)
-    static wchar_t wide[64];
+    static wchar_t wide[320];
     size_t length = 0;
     for (; value != NULL && value[length] != 0; length++) {
         wide[length] = (wchar_t)value[length];
@@ -150,8 +152,8 @@ static void tell(const char *name, const download_answer *answer) {
 
 static void run_case(const fault_case *one) {
     http_fixture *proxy = http_fixture_start_proxy(one->mode, "Basic bm9ib2R5OnRha2VzIHRoaXM=");
-    char value[128];
-    char told[64];
+    char value[320];
+    char told[320];
     with_port(value, sizeof value, one->value, (unsigned)http_fixture_port(proxy));
     with_port(told, sizeof told, one->told, (unsigned)http_fixture_port(proxy));
     if (one->is_closed) {

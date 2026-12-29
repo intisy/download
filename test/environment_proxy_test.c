@@ -20,10 +20,12 @@
  * @file
  * The proxy variables, one table for every system. PORT in a value stands for the port of a proxy fixture that refuses
  * every tunnel, so what it logged tells what it was asked and with which credentials. The targets are names no resolver
- * knows and addresses nobody has, so a request that went past the proxy reaches nothing.
+ * knows and addresses nobody has, so a request that went past the proxy reaches nothing; TARGET_ITSELF is for a request
+ * that is to go past it, since no DNS server is asked for that name.
  */
 
 #define TARGET "https://target.invalid/file"
+#define TARGET_ITSELF "https://" NAME_NEVER_ASKED("target.invalid") "/file"
 #define PROXY "http://127.0.0.1:PORT"
 #define SECRET "s3cret-of-the-proxy"
 #define SECRET_IN_BASE64 "dXNlcjpzM2NyZXQtb2YtdGhlLXByb3h5"
@@ -58,8 +60,8 @@ static const proxy_case cases[] = {
     {"all_proxy", {{"all_proxy", PROXY}}, TARGET, THROUGH_THE_PROXY, NULL},
     {"HTTPS_PROXY before ALL_PROXY", {{"HTTPS_PROXY", PROXY}, {"ALL_PROXY", "no proxy"}}, TARGET, THROUGH_THE_PROXY,
      NULL},
-    {"HTTP_PROXY is for plain http", {{"HTTP_PROXY", PROXY}, {"http_proxy", PROXY}}, TARGET, PAST_THE_PROXY, NULL},
-    {"an empty variable is as one not set", {{"HTTPS_PROXY", ""}}, TARGET, PAST_THE_PROXY, NULL},
+    {"HTTP_PROXY is for plain http", {{"HTTP_PROXY", PROXY}, {"http_proxy", PROXY}}, TARGET_ITSELF, PAST_THE_PROXY, NULL},
+    {"an empty variable is as one not set", {{"HTTPS_PROXY", ""}}, TARGET_ITSELF, PAST_THE_PROXY, NULL},
     {"an empty HTTPS_PROXY leaves ALL_PROXY", {{"HTTPS_PROXY", ""}, {"ALL_PROXY", PROXY}}, TARGET, THROUGH_THE_PROXY,
      NULL},
 #if !defined(_WIN32)
@@ -113,21 +115,23 @@ static const proxy_case cases[] = {
      "HTTPS_PROXY"},
 #endif
 
-    {"NO_PROXY *", {{"HTTPS_PROXY", PROXY}, {"NO_PROXY", "*"}}, TARGET, PAST_THE_PROXY, NULL},
+    {"NO_PROXY *", {{"HTTPS_PROXY", PROXY}, {"NO_PROXY", "*"}}, TARGET_ITSELF, PAST_THE_PROXY, NULL},
     {"* in a list is a name", {{"HTTPS_PROXY", PROXY}, {"NO_PROXY", "a.invalid,*"}}, TARGET, THROUGH_THE_PROXY, NULL},
     {"an empty NO_PROXY", {{"HTTPS_PROXY", PROXY}, {"NO_PROXY", ""}}, TARGET, THROUGH_THE_PROXY, NULL},
-    {"NO_PROXY before a value that is none", {{"HTTPS_PROXY", "no proxy"}, {"NO_PROXY", "target.invalid"}}, TARGET,
+    {"NO_PROXY before a value that is none", {{"HTTPS_PROXY", "no proxy"}, {"NO_PROXY", "target.invalid"}}, TARGET_ITSELF,
      PAST_THE_PROXY, NULL},
-    {"the host itself", {{"HTTPS_PROXY", PROXY}, {"NO_PROXY", "a.invalid, Target.INVALID"}}, TARGET, PAST_THE_PROXY,
+    {"the host itself", {{"HTTPS_PROXY", PROXY}, {"NO_PROXY", "a.invalid, " NAME_NEVER_ASKED("Target.INVALID")}},
+     TARGET_ITSELF, PAST_THE_PROXY,
      NULL},
-    {"a domain above the host", {{"HTTPS_PROXY", PROXY}, {"NO_PROXY", "target.invalid"}}, "https://www.target.invalid/",
+    {"a domain above the host", {{"HTTPS_PROXY", PROXY}, {"NO_PROXY", "target.invalid"}}, TARGET_ITSELF,
      PAST_THE_PROXY, NULL},
-    {"a leading dot", {{"HTTPS_PROXY", PROXY}, {"NO_PROXY", ".target.invalid"}}, TARGET, PAST_THE_PROXY, NULL},
-    {"trailing dots", {{"HTTPS_PROXY", PROXY}, {"NO_PROXY", "target.invalid."}}, TARGET, PAST_THE_PROXY, NULL},
+    {"a leading dot", {{"HTTPS_PROXY", PROXY}, {"NO_PROXY", ".target.invalid"}}, TARGET_ITSELF, PAST_THE_PROXY, NULL},
+    {"trailing dots", {{"HTTPS_PROXY", PROXY}, {"NO_PROXY", "target.invalid."}}, TARGET_ITSELF, PAST_THE_PROXY, NULL},
     {"the end of another name", {{"HTTPS_PROXY", PROXY}, {"NO_PROXY", "get.invalid"}}, TARGET, THROUGH_THE_PROXY, NULL},
     {"a name below the host", {{"HTTPS_PROXY", PROXY}, {"NO_PROXY", "www.target.invalid"}}, TARGET, THROUGH_THE_PROXY,
      NULL},
-    {"any port of the host", {{"HTTPS_PROXY", PROXY}, {"NO_PROXY", "target.invalid"}}, "https://target.invalid:8443/",
+    {"any port of the host", {{"HTTPS_PROXY", PROXY}, {"NO_PROXY", "target.invalid"}},
+     "https://" NAME_NEVER_ASKED("target.invalid") ":8443/",
      PAST_THE_PROXY, NULL},
     {"an entry with a port", {{"HTTPS_PROXY", PROXY}, {"NO_PROXY", "target.invalid:443"}}, TARGET, THROUGH_THE_PROXY,
      NULL},
@@ -399,7 +403,7 @@ typedef struct carried_run {
     http_route routes[3];
 } carried_run;
 
-#define CARRIED_URL "http://carried.invalid:8080/greeting"
+#define CARRIED_URL "http://" NAME_NEVER_ASKED("remote.invalid") ":8080/greeting"
 #define WHOLE_BODY HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL
 
 static void start_carried_run(carried_run *run) {
@@ -442,7 +446,7 @@ static void every_hop_is_asked_for_its_own_proxy(void) {
     download_allow_plain_http(1);
     CHECK(fetch_here(&run, "/here") == DOWNLOAD_RECEIVED && http_fixture_connections(run.proxy) == 0);
     CHECK(fetch_here(&run, "/away") == DOWNLOAD_RECEIVED && http_fixture_connections(run.proxy) == 1);
-    set_variable("NO_PROXY", "carried.invalid");
+    set_variable("NO_PROXY", "remote.invalid");
     CHECK(fetch_here(&run, "/away") == DOWNLOAD_REFUSED && http_fixture_connections(run.proxy) == 1);
     download_allow_plain_http(0);
     end_carried_run(&run);

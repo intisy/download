@@ -18,9 +18,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
 #define ERROR_BUFFER_SIZE 256
 #define PROXY_URL_LIMIT (DOWNLOAD_HOST_LIMIT + 32)
+#define FILES_TO_BEGIN 8
 #define FIRST_SUPPORTED_VERSION 0x073600u
 #define OLD_LIBCURL_FIX "upgrade libcurl to 7.54 or later"
 
@@ -70,10 +72,13 @@ enum { CURLPROTO_HTTP = 1, CURLPROTO_HTTPS = 2 };
 enum { CURLAUTH_BASIC = 1, CURLHEADER_SEPARATE = 1, CURL_GLOBAL_DEFAULT = 3 };
 enum {
     CURLE_OK = 0,
+    CURLE_FAILED_INIT = 2,
     CURLE_COULDNT_RESOLVE_PROXY = 5,
     CURLE_COULDNT_RESOLVE_HOST = 6,
     CURLE_PARTIAL_FILE = 18,
-    CURLE_OPERATION_TIMEDOUT = 28
+    CURLE_OUT_OF_MEMORY = 27,
+    CURLE_OPERATION_TIMEDOUT = 28,
+    CURLE_SSL_CACERT_BADFILE = 77
 };
 
 typedef struct curl_slist {
@@ -144,11 +149,10 @@ static const char *const default_library_names[] = {"libcurl.so.4", "libcurl.so"
  * libcurl, loaded and initialised on first use and kept for the life of the process.
  *
  * @implNote Every access goes through load_api, which holds api_lock, so any thread may fetch, and curl_global_init,
- * which is not thread safe on older libraries, runs once under it. An absent library is remembered too, so a machine
- * without it pays one failed dlopen.
+ * which is not thread safe on older libraries, runs once under it. A load that failed is not remembered: what kept it,
+ * as a lack of files or of memory or a package not yet installed, passes, and cannot be told for certain afterwards.
  */
 static curl_api loaded_api;
-static int load_attempted;
 static const char *library_name_override;
 static pthread_mutex_t api_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -159,11 +163,25 @@ void download_curl_use_library(const char *library_name) {
         dlclose(loaded_api.handle);
     }
     memset(&loaded_api, 0, sizeof loaded_api);
-    load_attempted = 0;
     library_name_override = library_name;
     pthread_mutex_unlock(&api_lock);
 }
 #endif
+
+/**
+ * Whether this process may open fewer files than a lookup, a transfer's start and libcurl itself need at once: a pair
+ * of sockets, the resolver's own, its files and the certificates.
+ *
+ * @implNote Neither libcurl nor the resolver tells that reason from any other, and what they opened is closed again by
+ * the time they answer, so it is asked of the system.
+ */
+static int lacks_files_to_begin(void) {
+    return download_lacks_open_files(FILES_TO_BEGIN);
+}
+
+static void refuse_for_open_files(transfer *state) {
+    download_refuse_for_open_files(state->answer, state->shown_url, "was not reached");
+}
 
 static int resolve(void *handle, const char *symbol, void *slot) {
     void *address = dlsym(handle, symbol);
@@ -203,13 +221,16 @@ static void *open_library(int *out_of_memory) {
     return handle;
 }
 
-/** libcurl's functions, loaded once; NULL when it cannot be loaded, *out_of_memory set when memory ran out. */
+/**
+ * libcurl's functions, loaded once; NULL when it cannot be loaded, *out_of_memory set when memory ran out.
+ *
+ * @implNote The files are asked for first: macOS's libcurl ends the whole process when its TLS library starts without one.
+ */
 static const curl_api *load_api(int *out_of_memory) {
     pthread_mutex_lock(&api_lock);
     *out_of_memory = 0;
-    if (!load_attempted) {
+    if (loaded_api.handle == NULL && !lacks_files_to_begin()) {
         loaded_api.handle = open_library(out_of_memory);
-        load_attempted = loaded_api.handle != NULL || !*out_of_memory;
         int usable = loaded_api.handle != NULL && resolve_all(&loaded_api) &&
                      loaded_api.global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
         if (loaded_api.handle != NULL && !usable) {
@@ -232,11 +253,54 @@ typedef struct hop {
     int is_in_head;
     int location_seen;
     int redirecting;
+    int lacked_a_socket;
     unsigned long long last_activity;
 } hop;
 
 static int is_redirect(long status) {
     return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+}
+
+static int is_whole_line(const char *line, size_t length) {
+    return length > 0 && line[length - 1] == '\n';
+}
+
+static int ends_the_head(const char *line, size_t length) {
+    return length == 1 || (length == 2 && line[0] == '\r');
+}
+
+/**
+ * The three digits a whole status line names its status by, 0 for none; its line feed, not a zero, ends it. A tab after
+ * them is taken for the blank, as WinHTTP does.
+ */
+static long status_in(const char *line, size_t length) {
+    const char *at = memchr(line, ' ', length);
+    long status = 0;
+    int digits = 0;
+    if (at == NULL) {
+        return 0;
+    }
+    while (*at == ' ') {
+        at++;
+    }
+    for (; digits < 3 && *at >= '0' && *at <= '9'; digits++, at++) {
+        status = status * 10 + (*at - '0');
+    }
+    return digits == 3 && (*at == ' ' || *at == '\t' || *at == '\r' || *at == '\n') ? status : 0;
+}
+
+static int begin_head(hop *current, const char *line, size_t length) {
+    transfer *state = current->state;
+    transfer_begin_response(state, status_in(line, length));
+    current->is_in_head = 1;
+    current->location_seen = 0;
+    state->stop = state->status == 0 ? STOP_HEADER_NOT_ALLOWED : STOP_NONE;
+    return state->stop == STOP_NONE;
+}
+
+/** Whether no whole head of a final answer, nor of a redirect to follow, came. */
+static int lacks_a_head(const hop *current) {
+    return !current->state->head_taken && !current->redirecting;
 }
 
 static int name_is(const char *line, size_t length, const char *name) {
@@ -270,23 +334,20 @@ static int take_line(hop *current, const char *line, size_t length) {
 /**
  * @implNote libcurl hands a chunked answer's trailers, and the blank line ending them, to this callback too; once the
  * final head is taken, or a redirect's, they are ignored, so a trailer can neither declare a length nor answer an asked
- * header.
+ * header. A line without its line feed is one the connection closed inside, which from 8.18.0 on can be the lone
+ * carriage return of the blank line, so it neither ends the head nor counts.
  */
 static size_t take_header(char *line, size_t size, size_t count, void *context) {
     hop *current = context;
     size_t length = size * count;
     current->last_activity = download_now_milliseconds();
-    if (current->state->head_taken || current->redirecting) {
+    if (!lacks_a_head(current) || !is_whole_line(line, length)) {
         return length;
     }
     if (!current->is_in_head && length >= 5 && strncmp(line, "HTTP/", 5) == 0) {
-        const char *space = memchr(line, ' ', length);
-        transfer_begin_response(current->state, space == NULL ? 0 : strtol(space + 1, NULL, 10));
-        current->is_in_head = 1;
-        current->location_seen = 0;
-        return length;
+        return begin_head(current, line, length) ? length : 0;
     }
-    if (length <= 2 && (line[0] == '\r' || line[0] == '\n')) {
+    if (ends_the_head(line, length)) {
         return headers_end(current) ? length : 0;
     }
     current->location_seen = current->location_seen || name_is(line, length, "location");
@@ -300,7 +361,8 @@ static size_t take_body(char *bytes, size_t size, size_t count, void *context) {
     if (current->redirecting) {
         return length;
     }
-    if (!current->state->head_taken && !transfer_take_head(current->state)) {
+    if (lacks_a_head(current)) {
+        current->state->stop = STOP_BODY_WITHOUT_HEAD;
         return 0;
     }
     return transfer_take(current->state, (const uint8_t *)bytes, length) ? length : 0;
@@ -336,6 +398,15 @@ static void overwrite_header_lines(curl_slist *headers) {
     }
 }
 
+/** @implNote libcurl takes `Name:` as an order to leave the header out, and `Name;` as one with an empty value. */
+static void write_empty_value_for_libcurl(char *line) {
+    char *colon = strchr(line, ':');
+    if (colon != NULL && colon[1 + strspn(colon + 1, " \t")] == 0) {
+        colon[0] = ';';
+        colon[1] = 0;
+    }
+}
+
 /** Appends name and value as one line; 0 when memory ran out, for the line or for libcurl's list. */
 static int append_header(const curl_api *api, curl_slist **headers, const char *name, const char *value) {
     size_t size = strlen(name) + strlen(value) + 1;
@@ -344,28 +415,29 @@ static int append_header(const curl_api *api, curl_slist **headers, const char *
         return 0;
     }
     snprintf(line, size, "%s%s", name, value);
+    write_empty_value_for_libcurl(line);
     curl_slist *grown = api->slist_append(*headers, line);
     download_release(line);
     *headers = grown != NULL ? grown : *headers;
     return grown != NULL;
 }
 
-/**
- * The request's header lines; *built is 0 when memory ran out.
- *
- * @implNote A write names its Content-Type, or sends an empty one so libcurl adds no form type of its own.
- */
+/** Keeps libcurl from naming a form as the type of a body the request gives none; 0 when memory ran out. */
+static int withhold_content_type(const curl_api *api, curl_slist **headers) {
+    curl_slist *grown = api->slist_append(*headers, "Content-Type:");
+    *headers = grown != NULL ? grown : *headers;
+    return grown != NULL;
+}
+
+/** The request's header lines; *built is 0 when memory ran out. */
 static curl_slist *request_headers(const curl_api *api, const hop *current, int *built) {
     const download_request *request = &current->state->request;
     curl_slist *headers = NULL;
-    int is_write = !download_request_is_get(request);
-    const char *content_type = request->content_type;
-    const char *names[] = {"If-None-Match: ", "If-Modified-Since: ", "Authorization: ",
-                           content_type != NULL ? "Content-Type: " : "Content-Type:"};
-    const char *values[] = {request->etag, request->last_modified,
-                            current->is_authorized ? request->authorization : NULL,
-                            is_write ? (content_type != NULL ? content_type : "") : NULL};
-    *built = 1;
+    const char *const names[] = {"If-None-Match: ", "If-Modified-Since: ", "Authorization: ", "Content-Type: "};
+    const char *const values[] = {request->etag, request->last_modified,
+                                  current->is_authorized ? request->authorization : NULL, request->content_type};
+    int names_no_type = !download_request_is_get(request) && request->content_type == NULL;
+    *built = !names_no_type || withhold_content_type(api, &headers);
     for (size_t index = 0; index < sizeof names / sizeof names[0] && *built; index++) {
         *built = values[index] == NULL || append_header(api, &headers, names[index], values[index]);
     }
@@ -468,31 +540,34 @@ static host_address address_of(const struct curl_sockaddr *resolved) {
     return host;
 }
 
-static int open_direct_socket(void *context, curlsocktype purpose, struct curl_sockaddr *resolved) {
-    const hop *current = context;
-    host_address connected = address_of(resolved);
+/** @implNote Every socket is opened here, since libcurl does not tell why the system gave it none. */
+static int open_socket(void *context, curlsocktype purpose, struct curl_sockaddr *resolved) {
+    hop *current = context;
     (void)purpose;
-    if (!download_is_address_of(current->url, &connected)) {
-        return CURL_SOCKET_BAD;
-    }
     int opened = socket(resolved->family, resolved->socktype, resolved->protocol);
+    current->lacked_a_socket = opened < 0 && errno == EMFILE;
     if (opened >= 0) {
         fcntl(opened, F_SETFD, FD_CLOEXEC);
     }
     return opened;
 }
 
+static int open_direct_socket(void *context, curlsocktype purpose, struct curl_sockaddr *resolved) {
+    const hop *current = context;
+    host_address connected = address_of(resolved);
+    return download_is_address_of(current->url, &connected) ? open_socket(context, purpose, resolved) : CURL_SOCKET_BAD;
+}
+
 /**
- * Keeps a plain http hop to the address its url writes.
+ * Opens the hop's sockets, a plain http one's only to the address its url writes.
  *
  * @implNote An older libcurl asks the resolver for localhost, which a DNS search domain can answer with another
  * machine, so the address is judged as the socket is opened.
  */
-static int configure_direct(const curl_api *api, curl_handle *curl, hop *current) {
-    curl_socket_function open_socket = open_direct_socket;
-    return !download_goes_direct(current->url) ||
-           (api->easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, open_socket) == CURLE_OK &&
-            api->easy_setopt(curl, CURLOPT_OPENSOCKETDATA, (void *)current) == CURLE_OK);
+static int configure_sockets(const curl_api *api, curl_handle *curl, hop *current) {
+    curl_socket_function opener = download_goes_direct(current->url) ? open_direct_socket : open_socket;
+    return api->easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, opener) == CURLE_OK &&
+           api->easy_setopt(curl, CURLOPT_OPENSOCKETDATA, (void *)current) == CURLE_OK;
 }
 
 static long remaining_deadline(const transfer *state, unsigned long long started) {
@@ -528,7 +603,7 @@ static int configure(const curl_api *api, curl_handle *curl, hop *current, curl_
            (download_request_is_get(request) || configure_write(api, curl, request)) &&
            api->easy_setopt(curl, CURLOPT_HEADEROPT, (long)CURLHEADER_SEPARATE) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L) == CURLE_OK &&
-           configure_proxy(api, curl, current->proxy) && configure_direct(api, curl, current) &&
+           configure_proxy(api, curl, current->proxy) && configure_sockets(api, curl, current) &&
            configure_limits(api, curl, current->state, current, started) &&
            api->easy_setopt(curl, CURLOPT_NOSIGNAL, 1L) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_USERAGENT, "download") == CURLE_OK &&
@@ -555,6 +630,16 @@ static void settle_timeout(transfer *state, unsigned long long started) {
     transfer_settle_timed_out(state, past_deadline || state->head_taken ? DOWNLOAD_CUT_DEADLINE : DOWNLOAD_CUT_CONNECT);
 }
 
+/** @implNote libcurl reports a connection that closes inside the head as a success, or as short of a length it read. */
+static int ended_before_its_head(const hop *current, int code) {
+    return lacks_a_head(current) && (code == CURLE_OK || code == CURLE_PARTIAL_FILE);
+}
+
+static int failed_to_begin(int code) {
+    return code == CURLE_FAILED_INIT || code == CURLE_COULDNT_RESOLVE_PROXY || code == CURLE_COULDNT_RESOLVE_HOST ||
+           code == CURLE_OUT_OF_MEMORY || code == CURLE_SSL_CACERT_BADFILE;
+}
+
 static void settle_failure(const curl_api *api, curl_handle *curl, const hop *current, int code,
                            const char *error_buffer, unsigned long long started) {
     transfer *state = current->state;
@@ -565,6 +650,8 @@ static void settle_failure(const curl_api *api, curl_handle *curl, const hop *cu
         transfer_settle_cut(state, DOWNLOAD_CUT_SHORT);
     } else if (code == CURLE_OPERATION_TIMEDOUT) {
         settle_timeout(state, started);
+    } else if (current->lacked_a_socket || (failed_to_begin(code) && lacks_files_to_begin())) {
+        refuse_for_open_files(state);
     } else {
         download_refuse_unfetched(state, current->proxy,
                                   error_buffer[0] != 0 ? error_buffer : api->easy_strerror(code));
@@ -599,15 +686,13 @@ static hop_outcome settle_hop(const curl_api *api, curl_handle *curl, hop *curre
     transfer *state = current->state;
     if (state->stop != STOP_NONE) {
         transfer_settle_stopped(state);
+    } else if (ended_before_its_head(current, code)) {
+        download_refuse_unfetched(state, current->proxy, "the connection closed before the head of its answer ended");
     } else if (code == CURLE_OK && current->redirecting) {
         *next = redirect_target(api, curl, state);
         return *next != NULL ? HOP_REDIRECTED : HOP_SETTLED;
     } else if (code == CURLE_OK) {
-        if (!state->head_taken && !transfer_take_head(state)) {
-            transfer_settle_stopped(state);
-        } else {
-            transfer_settle_completed(state);
-        }
+        transfer_settle_completed(state);
     } else {
         settle_failure(api, curl, current, code, error_buffer, started);
     }
@@ -616,6 +701,10 @@ static hop_outcome settle_hop(const curl_api *api, curl_handle *curl, hop *curre
 
 static hop_outcome perform_hop_through(const curl_api *api, hop *current, unsigned long long started, char **next) {
     curl_handle *curl = api->easy_init();
+    if (curl == NULL && lacks_files_to_begin()) {
+        refuse_for_open_files(current->state);
+        return HOP_SETTLED;
+    }
     if (curl == NULL) {
         download_refuse(current->state->answer, DOWNLOAD_NETWORK_FIX, "libcurl could not start a transfer for %s",
                         current->state->shown_url);
@@ -669,7 +758,7 @@ static void take_hops(const curl_api *api, transfer *state) {
     char *current_url = NULL;
     for (int hop_index = 0; hop_index <= DOWNLOAD_MAXIMUM_REDIRECTS; hop_index++) {
         const char *url = current_url != NULL ? current_url : state->request.url;
-        hop current = {api, state, url, download_same_origin(state->request.url, url), NULL, 0, 0, 0, 0};
+        hop current = {api, state, url, download_same_origin(state->request.url, url), NULL, 0, 0, 0, 0, 0};
         char *next = NULL;
         hop_outcome outcome = perform_hop(api, &current, started, &next);
         int follows = outcome == HOP_REDIRECTED && download_may_follow(&state->request, url, next);
@@ -695,6 +784,10 @@ void download_transport_run(transfer *state) {
     const curl_api *api = load_api(&out_of_memory);
     if (api == NULL && out_of_memory) {
         download_out_of_memory(state->answer);
+        return;
+    }
+    if (api == NULL && lacks_files_to_begin()) {
+        refuse_for_open_files(state);
         return;
     }
     if (api == NULL) {

@@ -15,6 +15,7 @@ typedef enum transfer_stop {
     STOP_TOO_LARGE,
     STOP_HEAD_TOO_LARGE,
     STOP_HEADER_NOT_ALLOWED,
+    STOP_BODY_WITHOUT_HEAD,
     STOP_BY_SINK,
     STOP_UNWRITABLE,
     STOP_OUT_OF_MEMORY,
@@ -129,5 +130,8 @@ void download_refuse(download_answer *answer, const char *fix, const char *forma
 void download_out_of_memory(download_answer *answer);
 
 void download_mark_host_unresolved(download_answer *answer);
+
+/** Refuses since this process may open no more files, so `what` `undone`, and marks the answer with the limit. */
+void download_refuse_for_open_files(download_answer *answer, const char *what, const char *undone);
 
 #endif

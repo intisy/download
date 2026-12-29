@@ -32,6 +32,7 @@ extern "C" {
  * `header_lines`, NULL-terminated whole `Name: value` lines, are sent on every hop, so they may not carry
  * Authorization, Proxy-Authorization or Cookie. No line may carry Content-Length or Transfer-Encoding, which the
  * library sends itself. `authorization` is the whole value of an Authorization header.
+ * A header whose value is empty is sent so; NULL sends none.
  * `etag` and `last_modified` are validators a previous answer carried. `deadline_milliseconds` bounds the whole
  * transfer, `idle_milliseconds` the wait for any next byte, and `connect_milliseconds` the connection (0 is 15
  * seconds, never past the deadline); 0 sets none for the first two, at least one of them must be set, and none may
@@ -121,8 +122,12 @@ typedef enum download_cut {
  * `detail` and a `fix`; a detail tells the url without its user part, query and fragment. `bytes` and `sha256` are the body taken. `etag` and `last_modified` are the validators the
  * final answer sent; `header_values` holds one value per name the request asked for, in its order, NULL for one not
  * sent. `body` is the body a whole fetch took into memory. `host_unresolved` marks a REFUSED answer whose host name did
- * not resolve; `already_stored` a store answer served without a transfer. Everything allocated is released with
- * download_answer_release.
+ * not resolve; `already_stored` a store answer served without a transfer. The first shape ends there, and a member
+ * appended since is filled only where `size` covers it. `open_file_limit` marks a REFUSED or UNWRITABLE answer that
+ * needed one more file or socket than this process may open: it is that limit, which a system may set as low as 256,
+ * and 0 for any other answer; Windows sets none. A name that does not resolve while fewer than 8 more files may be
+ * opened carries that mark and not `host_unresolved`, since no system tells the two apart there. `head_too_large` is 1 for a REFUSED answer whose headers passed DOWNLOAD_HEAD_LIMIT.
+ * Everything allocated is released with download_answer_release.
  */
 typedef struct download_answer {
     uint32_t size;
@@ -142,6 +147,8 @@ typedef struct download_answer {
     const char *fix;
     int host_unresolved;
     int already_stored;
+    uint64_t open_file_limit;
+    uint64_t head_too_large;
 } download_answer;
 
 /**

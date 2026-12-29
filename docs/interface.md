@@ -35,6 +35,10 @@ and an optional hop check for redirects. Before anything is sent the library ref
 - `Authorization`, `Proxy-Authorization` or `Cookie` in `header_lines`, whatever their case;
 - a request with neither an overall nor an idle deadline, since it could wait for ever, and any deadline past INT_MAX.
 
+**A header with an empty value is sent with an empty value** on every system, wherever the request holds it: a line
+`X-A:`, or an empty Authorization, content type or validator. NULL sends none. An empty `Connection` alone may be left
+out, since that header is the stack's own and an empty one says nothing.
+
 TLS is always verified against the system's trust store, with no option to turn it off. A non-GET is never redirected:
 its 3xx answers as STATUS, so a body is never sent somewhere the caller did not name, and so does a GET's when the
 request sets `redirects_answered`, for a caller that hands the redirect on. Any other GET follows at most five
@@ -123,6 +127,11 @@ body is read, and an undeclared body is stopped at the limit. A whole fetch rese
 declared length and doubles from there as bytes arrive, so a server that declares much and sends little costs little
 (`memory_test`).
 
+**A process may open no more files than its system lets it**, and every transfer needs a few. One that lacked them is
+REFUSED, or UNWRITABLE where the file to write could not be made, with the limit in `open_file_limit`, 0 in every other
+answer, and never as a network that failed. A name that does not resolve is told that way too while fewer than 8 more
+files may be opened, since the resolver's answer does not tell the two apart ([platforms.md](platforms.md)).
+
 ## Response headers by name
 
 `response_header_names` lists the headers the caller wants; `answer->header_values` holds each one's value in the
@@ -149,8 +158,16 @@ the colon is refused on libcurl and removed by WinHTTP before the library sees i
 **A folded header is joined**: a line that begins with a blank or a tab belongs to the value before it (RFC 9112 5.2),
 with one blank between them, or with more where WinHTTP joined them. One that follows no header is refused.
 
+**An answer whose connection closes before its head ended is REFUSED**, whatever of it came, and so is one whose status
+line names no status of three digits: taken as it is, it would look like a whole answer with fewer headers and an empty
+body. A head cut after its Content-Length is REFUSED too, on every system, and not CUT_OFF. One case cannot be told
+apart on Windows, an answer that ends right after its status line: it is taken for one without headers and body (see
+[platforms.md](platforms.md)).
+
 **An answer's headers may take 64 KiB** (`DOWNLOAD_HEAD_LIMIT`), whoever takes the answer: a longer head is REFUSED
-before any of it is heard. Both stacks accept more or less by their version, so the library holds one limit itself.
+before any of it is heard, its `head_too_large` 1, so a caller that words its own refusals can name the limit. Both
+stacks accept more or less by their version, so the library holds one limit itself. On Linux and macOS the 65,536 bytes
+are those of the header lines alone, on Windows those of the whole head, its status line and blank line included.
 
 ## Proxies
 

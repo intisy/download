@@ -98,6 +98,15 @@ static wchar_t *wide_path(const char *path, int *out_of_memory) {
     return extended_if_long(wide, out_of_memory);
 }
 
+int download_lacks_open_files(int needed) {
+    (void)needed;
+    return 0;
+}
+
+uint64_t download_open_file_limit(void) {
+    return 0;
+}
+
 FILE *download_open_file(const char *path, int for_writing, int *out_of_memory) {
     wchar_t *wide = wide_path(path, out_of_memory);
     FILE *file = wide == NULL ? NULL : _wfopen(wide, for_writing ? L"wb" : L"rb");

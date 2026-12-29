@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -21,6 +22,25 @@
 struct download_file_lock {
     int descriptor;
 };
+
+int download_lacks_open_files(int needed) {
+    int opened[32];
+    int count = 0;
+    while (count < needed && (opened[count] = open("/dev/null", O_RDONLY | O_CLOEXEC)) >= 0) {
+        count++;
+    }
+    int lacks = count < needed && errno == EMFILE;
+    while (count > 0) {
+        close(opened[--count]);
+    }
+    return lacks;
+}
+
+uint64_t download_open_file_limit(void) {
+    struct rlimit files = {0, 0};
+    getrlimit(RLIMIT_NOFILE, &files);
+    return (uint64_t)files.rlim_cur;
+}
 
 FILE *download_open_file(const char *path, int for_writing, int *out_of_memory) {
     errno = 0;

@@ -346,6 +346,10 @@ static void answer_route(http_fixture *fixture, fixture_socket connection, const
         !pause_while_connected(fixture, connection, route->stall_milliseconds)) {
         return;
     }
+    if (route->declared_length == HTTP_ROUTE_BODY_ALONE) {
+        send_all(connection, route->body, route->body_length);
+        return;
+    }
     size_t capacity = 1000 + (route->extra_headers == NULL ? 0 : strlen(route->extra_headers));
     char *text = malloc(capacity);
     if (text != NULL) {

@@ -122,6 +122,8 @@ static int answered_from_store(const char *directory, const char *sha256, int lo
     }
     if (found == DOWNLOAD_STORE_OUT_OF_MEMORY) {
         download_out_of_memory(answer);
+    } else if (found == DOWNLOAD_STORE_UNREADABLE && download_lacks_open_files(1)) {
+        download_refuse_for_open_files(answer, directory, "could not be read");
     } else if (found == DOWNLOAD_STORE_UNREADABLE) {
         download_refuse(answer, "check that the store's folder can be read",
                         "the stored file of %s in %s could not be read", sha256, directory);
@@ -140,6 +142,8 @@ static void refuse_lock(lock_result locked, const char *directory, const char *s
     } else if (locked == LOCK_TIMED_OUT) {
         download_refuse(answer, BUSY_FIX, "another process kept fetching %s into %s past the %u ms waited", sha256,
                         directory, wait);
+    } else if (download_lacks_open_files(1)) {
+        download_refuse_for_open_files(answer, directory, "could not be written");
     } else {
         download_refuse(answer, "check that the store's folder can be written",
                         "the lock of %s in %s could not be taken", sha256, directory);

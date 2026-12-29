@@ -743,6 +743,78 @@ static void a_header_past_ascii_is_sent_as_its_bytes(void) {
     http_fixture_free(server);
 }
 
+static size_t times_sent_empty(const char *log, const char *name) {
+    char start[64];
+    size_t count = 0;
+    snprintf(start, sizeof start, "\r\n%s:", name);
+    for (const char *line = strstr(log, start); line != NULL; line = strstr(line + 1, start)) {
+        const char *value = line + strlen(start);
+        count += strncmp(value + strspn(value, " \t"), "\r\n", 2) == 0;
+    }
+    return count;
+}
+
+/** An empty value says something else than no header, and libcurl left to itself drops one. */
+static void a_header_with_an_empty_value_is_sent_wherever_the_request_holds_it(void) {
+    static const char *const shared[] = {"X-Empty:", "X-Blank: \t ", "Host:", "Accept:", "User-Agent:", "X-Full: a;b", NULL};
+    static const char *const secret[] = {"X-Secret: ", "Cookie:", NULL};
+    static const char *const names[] = {"X-Empty", "X-Blank", "Host", "Accept", "User-Agent", "X-Secret", "Cookie",
+                                        "Content-Type", "Authorization", "If-None-Match", "If-Modified-Since"};
+    static const http_route route = {"/file", 200, NULL, "", 0, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL};
+    http_fixture *server = http_fixture_start(&route, 1);
+    CHECK(server != NULL);
+    if (server == NULL) {
+        return;
+    }
+    char url[96];
+    url_of(url, sizeof url, "127.0.0.1", http_fixture_port(server), "/file");
+    download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, 16);
+    request.method = "POST";
+    request.body = (const uint8_t *)"x";
+    request.body_length = 1;
+    request.content_type = "";
+    request.authorization = "";
+    request.etag = "";
+    request.last_modified = "";
+    request.header_lines = shared;
+    request.secret_header_lines = secret;
+    download_answer answer = send_request(&request);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED);
+    download_answer_release(&answer);
+    char *log = http_fixture_stop(server);
+    for (size_t index = 0; log != NULL && index < sizeof names / sizeof names[0]; index++) {
+        if (times_sent_empty(log, names[index]) != 1) {
+            fprintf(stderr, "%s not sent once and empty in\n%s\n", names[index], log);
+            check_failures++;
+        }
+    }
+    CHECK(log != NULL && occurrences(log, "User-Agent:") == 1 && occurrences(log, "X-Full: a;b\r\n") == 1);
+    free(log);
+    http_fixture_free(server);
+}
+
+static void a_write_without_a_content_type_names_none(void) {
+    static const http_route route = {"/file", 200, NULL, "", 0, HTTP_ROUTE_BODY_LENGTH, NULL, NULL, 0, 0, NULL, NULL};
+    http_fixture *server = http_fixture_start(&route, 1);
+    CHECK(server != NULL);
+    if (server == NULL) {
+        return;
+    }
+    char url[96];
+    url_of(url, sizeof url, "127.0.0.1", http_fixture_port(server), "/file");
+    download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, 16);
+    request.method = "POST";
+    request.body = (const uint8_t *)"x";
+    request.body_length = 1;
+    download_answer answer = send_request(&request);
+    CHECK(answer.outcome == DOWNLOAD_RECEIVED);
+    download_answer_release(&answer);
+    char *log = http_fixture_stop(server);
+    CHECK(log != NULL && strstr(log, "POST /file") != NULL && strstr(log, "Content-Type") == NULL);
+    free(log);
+    http_fixture_free(server);
+}
+
 #if defined(_WIN32)
 /** An older Windows writes a header in the machine's code page, here one of ASCII alone. */
 static void a_header_an_older_windows_cannot_write_is_refused_by_its_name(void) {
@@ -1014,10 +1086,13 @@ int main(void) {
     an_unusable_method_body_or_header_is_refused_before_anything_is_sent();
     header_lines_are_sent();
     a_header_past_ascii_is_sent_as_its_bytes();
+    a_header_with_an_empty_value_is_sent_wherever_the_request_holds_it();
+    a_write_without_a_content_type_names_none();
 #if defined(_WIN32)
     download_windows_refuse_header_forms(1);
     header_lines_are_sent();
     a_header_past_ascii_is_sent_as_its_bytes();
+    a_header_with_an_empty_value_is_sent_wherever_the_request_holds_it();
     download_windows_refuse_header_forms(0);
     a_header_an_older_windows_cannot_write_is_refused_by_its_name();
 #endif

@@ -211,6 +211,10 @@ Measured with WinHTTP of Windows 11 and libcurl 8.19.0 (2026-12-27):
   the page lacks ended the request as error 87. `WinHttpAddRequestHeadersEx` takes the bytes. On a Windows without it
   the bytes are given as that page's characters, and a header whose bytes do not come back the same is refused by its
   name.
+- **A request's header with an empty value** WinHTTP sends as `X-A: `, given as bytes or as text, those it knows (`Host`,
+  `User-Agent`, `Accept`, `Authorization` and others) included. libcurl drops a line `X-A:` without a word and sends
+  `X-A:` for `X-A;`, so the library writes the second (`transport_test`). Only an empty `Connection` is left out, by
+  WinHTTP and by libcurl 8.18.0, while 8.5.0 sends it (measured 2026-12-28).
 - **What breaks the rules of HTTP**: WinHTTP refuses by itself (12152) a name with a carriage return, a zero byte, a
   blank or a letter past ASCII inside, an empty one, and a value with a control character. libcurl hands all of them on
   but the zero byte, so the library holds the rule itself (`answer_head_test`). A blank between a name and
@@ -221,8 +225,23 @@ Measured with WinHTTP of Windows 11 and libcurl 8.19.0 (2026-12-27):
 - **A line starting with `HTTP/` in the middle of a head** is no status line: only the first of a head is read as one.
 - **Windows hands out the head in two forms**, its bytes and its text; an answer it hands out in neither is refused,
   never taken for one without headers.
-- **WinHTTP refuses a head past 64 KiB** (12182), which answers as the library's own limit does. libcurl takes 100 KB in
-  one line and 300 KB in all.
+- **A tab after the status** is taken for the blank there, as WinHTTP takes it; any other byte after the three digits
+  refuses the answer.
+- **A system lets a process open so many files and no more**: macOS 256 unless told otherwise, Linux often 1024, Windows
+  sets no such limit. libcurl tells a transfer that hit it as a connection or a name that failed, so the library opens
+  the sockets itself and hears the reason, and after a failed lookup or start asks the system whether 8 more files can
+  be opened, which is what those need at once (`open_files_test`). libcurl is not loaded before those can be opened,
+  since macOS's ends the whole process otherwise ("Auto configuration failed"), and a load that failed is tried again by
+  the next transfer. Another thread that takes the last file between that question and libcurl's start can still end the
+  process on macOS.
+- **WinHTTP refuses a head past 64 KiB** (12182), which answers as the library's own limit does. In about one of 200
+  requests it answers such a head as one it cannot read instead (12152), so that answer is REFUSED naming the error and
+  not the limit, without the mark. libcurl takes 100 KB in one line and 300 KB in all.
+- **A connection that closes inside the head** libcurl reports as a success, or as a body cut short when the length had
+  come (8.5.0 and 8.18.0), so the library refuses every answer whose head did not end. Closed between the two bytes of
+  the blank line, it hands over the lone carriage return from 8.18.0 on, which ends no head. WinHTTP refuses it by itself
+  (12152, or 12156 for a redirect), with one exception, measured 2026-12-28: after `HTTP/1.1 200 OK` and its line end
+  alone it reports success and hands out the same head as for an answer without headers, so that one is taken as whole.
 
 ## Trailers and HEAD
 

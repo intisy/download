@@ -7,6 +7,7 @@
 #define HTTP_ROUTE_UNTIL_CLOSE (-2LL)
 #define HTTP_ROUTE_DRIP (-3LL)
 #define HTTP_ROUTE_CHUNKED (-4LL)
+#define HTTP_ROUTE_BODY_ALONE (-5LL)
 #define HTTP_ROUTE_LIMITED_COUNT 128
 #define HTTP_ROUTE_NUL '\x06'
 
@@ -14,6 +15,7 @@
  * How the fixture answers a request for path. declared_length is the Content-Length it sends:
  * HTTP_ROUTE_BODY_LENGTH sends the body's own, HTTP_ROUTE_UNTIL_CLOSE sends none and ends the body by closing,
  * HTTP_ROUTE_DRIP sends the body's own and the whole answer one byte at a time with stall_milliseconds between bytes,
+ * HTTP_ROUTE_BODY_ALONE sends the body with no head before it, so the body is the whole answer as written,
  * HTTP_ROUTE_CHUNKED sends `parts` in chunked encoding with stall_milliseconds before each part after the first, and
  * any larger number makes the answer end early, as a connection cut mid-body does. A chunked answer ends with
  * `trailers`, whole header lines, when given. Otherwise stall_milliseconds is a

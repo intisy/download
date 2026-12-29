@@ -1,6 +1,7 @@
 #ifndef DOWNLOAD_FILE_SYSTEM_H
 #define DOWNLOAD_FILE_SYSTEM_H
 
+#include <stdint.h>
 #include <stdio.h>
 
 /**
@@ -44,6 +45,12 @@ int download_remove_file(const char *path);
 
 /** 1 when a file stands at path, 0 when none does, -1 when memory ran out. */
 int download_file_exists(const char *path);
+
+/** Whether this process may open fewer than `needed` more files, 32 at most; never on Windows, which sets no limit. */
+int download_lacks_open_files(int needed);
+
+/** How many files this process may have open; 0 on Windows. */
+uint64_t download_open_file_limit(void);
 
 unsigned long download_process_id(void);
 

@@ -1,7 +1,9 @@
 #if !defined(_WIN32)
 #define _POSIX_C_SOURCE 200809L
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -29,6 +31,7 @@
 #define LOGIN "user:" SECRET "@"
 #define VARIABLE "HTTPS_PROXY"
 #define SHORT_CONNECT_MILLISECONDS 700u
+#define WAITING_LIMIT 16
 
 typedef struct fault_case {
     const char *name;
@@ -172,51 +175,74 @@ static void a_silent_proxy_is_not_told_as_one_not_reached(void) {
     http_fixture_free(proxy);
 }
 
+/** A port that leaves a further connection unanswered, with what keeps it so. */
+typedef struct unanswered_port {
+    unsigned number;
+    int listener;
+    int waiting[WAITING_LIMIT];
+    size_t waiting_count;
+} unanswered_port;
+
 #if defined(_WIN32)
 /** Windows tries a closed port again for about two seconds, so a shorter limit ends while it still connects. */
-static unsigned start_unanswered_port(int *listener, int *waiting) {
-    (void)listener;
-    (void)waiting;
+static void start_unanswered_port(unanswered_port *port) {
     http_fixture *closed = http_fixture_start(NULL, 0);
-    unsigned port = http_fixture_port(closed);
+    port->number = http_fixture_port(closed);
     free(http_fixture_stop(closed));
     http_fixture_free(closed);
-    return port;
 }
 
-static void end_unanswered_port(int listener, int waiting) {
-    (void)listener;
-    (void)waiting;
+static void end_unanswered_port(const unanswered_port *port) {
+    (void)port;
 }
 #else
-/** A listener whose one place is taken by a connection nobody accepts, so the system answers no further one. */
-static unsigned start_unanswered_port(int *listener, int *waiting) {
+/** Connects once more; 1 when the listener's queue took it, 0 when it stays unanswered. */
+static int is_connection_taken(unanswered_port *port, const struct sockaddr_in *address) {
+    int waiting = socket(AF_INET, SOCK_STREAM, 0);
+    struct pollfd answered = {waiting, POLLOUT, 0};
+    port->waiting[port->waiting_count++] = waiting;
+    fcntl(waiting, F_SETFL, O_NONBLOCK);
+    return connect(waiting, (const struct sockaddr *)address, sizeof *address) == 0 || poll(&answered, 1, 200) != 0;
+}
+
+/**
+ * A listener that accepts nobody, its queue filled until a connection stays unanswered.
+ *
+ * @implNote How many a queue takes is each system's own matter, and one of 0 is the largest there is on macOS.
+ */
+static void start_unanswered_port(unanswered_port *port) {
     struct sockaddr_in address;
     socklen_t length = sizeof address;
     memset(&address, 0, sizeof address);
     address.sin_family = AF_INET;
     CHECK(inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1);
-    *listener = socket(AF_INET, SOCK_STREAM, 0);
-    *waiting = socket(AF_INET, SOCK_STREAM, 0);
-    CHECK(bind(*listener, (struct sockaddr *)&address, sizeof address) == 0 && listen(*listener, 0) == 0);
-    CHECK(getsockname(*listener, (struct sockaddr *)&address, &length) == 0);
-    CHECK(connect(*waiting, (struct sockaddr *)&address, sizeof address) == 0);
-    return ntohs(address.sin_port);
+    port->listener = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(bind(port->listener, (struct sockaddr *)&address, sizeof address) == 0 && listen(port->listener, 1) == 0);
+    CHECK(getsockname(port->listener, (struct sockaddr *)&address, &length) == 0);
+    port->number = ntohs(address.sin_port);
+    int is_taken = 1;
+    while (is_taken && port->waiting_count < WAITING_LIMIT) {
+        is_taken = is_connection_taken(port, &address);
+    }
+    CHECK(!is_taken);
 }
 
-static void end_unanswered_port(int listener, int waiting) {
-    close(waiting);
-    close(listener);
+static void end_unanswered_port(const unanswered_port *port) {
+    for (size_t index = 0; index < port->waiting_count; index++) {
+        close(port->waiting[index]);
+    }
+    close(port->listener);
 }
 #endif
 
 static void a_proxy_that_does_not_answer_in_time_is_told_as_not_reached(void) {
-    int listener = -1;
-    int waiting = -1;
+    unanswered_port port;
     char value[64];
-    with_port(value, sizeof value, "http://127.0.0.1:PORT", start_unanswered_port(&listener, &waiting));
+    memset(&port, 0, sizeof port);
+    start_unanswered_port(&port);
+    with_port(value, sizeof value, "http://127.0.0.1:PORT", port.number);
     download_answer answer = fetch_through(DOWNLOAD_PROXY_FROM_VARIABLE, value, SHORT_CONNECT_MILLISECONDS);
-    end_unanswered_port(listener, waiting);
+    end_unanswered_port(&port);
     if (answer.outcome != DOWNLOAD_CUT_OFF || answer.cut != DOWNLOAD_CUT_CONNECT || strstr(answer.detail, value) == NULL ||
         !is_marked(&answer, DOWNLOAD_PROXY_NOT_REACHED, DOWNLOAD_PROXY_FROM_VARIABLE, value)) {
         tell("a proxy that does not answer", &answer);

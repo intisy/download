@@ -60,6 +60,11 @@ if(NOT WIN32)
     target_compile_definitions(open_files_test PRIVATE DOWNLOAD_TEST_SCRATCH="${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 
+if(NOT WIN32 AND NOT APPLE)
+    download_test(silent_lookup_test download_test_hooks http_fixture.c)
+    set_target_properties(silent_lookup_test PROPERTIES ENABLE_EXPORTS ON)
+endif()
+
 if(WIN32)
     download_test(system_proxy_test download_test_hooks http_fixture.c)
 

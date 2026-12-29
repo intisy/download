@@ -28,6 +28,7 @@ The tests. Every rule of the design is a test against `http_fixture.c`, a loopba
 - [sha256_test.c](../../../test/sha256_test.c) - SHA-256 against the FIPS vectors
 - [shipped_hook_probe.c](../../../test/shipped_hook_probe.c) - a call to a test hook, linked against the shipped library to prove it carries none
 - [shipped_test.c](../../../test/shipped_test.c) - the shipped library taking plain http to the three loopback hosts and a listed private address, past any proxy, refusing it elsewhere, and telling no secret of a url
+- [silent_lookup_test.c](../../../test/silent_lookup_test.c) - on Linux, a stop and a deadline that end a request while its name is still looked up
 - [store_test.c](../../../test/store_test.c) - two processes fetching one hash download it once, and a store file holding other bytes is removed
 - [stream_test.c](../../../test/stream_test.c) - chunks as they arrive, a stop from the sink and from a token, the idle cut, and the limit on a stream
 - [system_proxy_test.c](../../../test/system_proxy_test.c) - on Windows, a system proxy's refusal of the tunnel answered as a refusal, not the target's status, plain http sent past it, and the Windows sign-in handed to it alone

@@ -24,6 +24,7 @@
 #define PROXY_URL_LIMIT (DOWNLOAD_HOST_LIMIT + 32)
 #define FILES_TO_BEGIN 8
 #define FIRST_SUPPORTED_VERSION 0x073600u
+#define FIRST_WITH_QUICK_EXIT 0x075700u
 #define OLD_LIBCURL_FIX "upgrade libcurl to 7.54 or later"
 
 /**
@@ -62,6 +63,7 @@ enum {
     CURLOPT_PROTOCOLS = 181,
     CURLOPT_REDIR_PROTOCOLS = 182,
     CURLOPT_HEADEROPT = 229,
+    CURLOPT_QUICK_EXIT = 322,
     CURLOPT_SOCKS5_AUTH = 267,
     CURLOPT_SUPPRESS_CONNECT_HEADERS = 265
 };
@@ -616,6 +618,17 @@ static int configure_limits(const curl_api *api, curl_handle *curl, const transf
            api->easy_setopt(curl, CURLOPT_XFERINFODATA, (void *)current) == CURLE_OK;
 }
 
+/**
+ * Lets a request that ends while its name is looked up leave the lookup behind, where libcurl can.
+ *
+ * @implNote libcurl otherwise waits until the resolver gives up. The thread left behind releases what it holds itself,
+ * and libcurl stays loaded for it.
+ */
+static int leave_lookups_behind(const curl_api *api, curl_handle *curl) {
+    return api->version_info(CURLVERSION_FIRST)->version_num < FIRST_WITH_QUICK_EXIT ||
+           api->easy_setopt(curl, CURLOPT_QUICK_EXIT, 1L) == CURLE_OK;
+}
+
 static int configure(const curl_api *api, curl_handle *curl, hop *current, curl_slist *headers, char *error_buffer,
                      unsigned long long started) {
     const download_request *request = &current->state->request;
@@ -631,7 +644,7 @@ static int configure(const curl_api *api, curl_handle *curl, hop *current, curl_
            api->easy_setopt(curl, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L) == CURLE_OK &&
            configure_proxy(api, curl, current->proxy) && configure_sockets(api, curl, current) &&
            configure_limits(api, curl, current->state, current, started) &&
-           api->easy_setopt(curl, CURLOPT_NOSIGNAL, 1L) == CURLE_OK &&
+           api->easy_setopt(curl, CURLOPT_NOSIGNAL, 1L) == CURLE_OK && leave_lookups_behind(api, curl) &&
            api->easy_setopt(curl, CURLOPT_USERAGENT, "download") == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_ERRORBUFFER, error_buffer) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_function) == CURLE_OK &&

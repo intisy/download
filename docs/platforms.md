@@ -166,6 +166,11 @@ pausing 700 ms between parts, the first part reached the sink well before the la
 - **libcurl has no idle option** (its low-speed limit is an average over seconds), so the idle deadline and the token
   are checked in the transfer-info callback, which libcurl calls at least once a second while it waits and on every
   read while bytes flow. A stop therefore lands within about a second on libcurl and at once on WinHTTP.
+- **libcurl waits for a lookup it has started**, even once the request was stopped or its deadline has passed, until the
+  resolver gives up. `CURLOPT_QUICK_EXIT` (7.87.0) has it leave the lookup's thread behind instead: with a lookup that
+  took 6 s, a stop after 0.5 s was answered after 0.8 s and a deadline of 0.5 s after 0.5 s, both after 6.0 s without
+  the option (8.5.0, 2026-12-29, `silent_lookup_test`). The thread ends with its lookup and releases what it holds, read
+  in the sources of 7.87.0, 8.5.0, 8.14.1, 8.16.0 to 8.18.0 and 8.24.0-rc3. An older libcurl, such as that of Ubuntu 22.04, still waits.
 
 ## The session kept open on Windows
 

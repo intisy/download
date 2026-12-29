@@ -577,11 +577,13 @@ static void record_completion(hop_io *io, DWORD error, DWORD bytes) {
     SetEvent(io->completed);
 }
 
+/** Stands for a host too long to be one, whose cut could show a login: nothing follows its last @. */
+#define UNREADABLE_HOST L"@"
+
 /** @implNote The place is read while a call that ran out of time may still be connecting, so a lock keeps it whole. */
 static void record_looked_up(hop_io *io, const wchar_t *name) {
     AcquireSRWLockExclusive(&io->place_lock);
-    _snwprintf(io->looked_up, DOWNLOAD_HOST_LIMIT, L"%ls", name);
-    io->looked_up[DOWNLOAD_HOST_LIMIT - 1] = 0;
+    wcscpy_s(io->looked_up, DOWNLOAD_HOST_LIMIT, wcslen(name) < DOWNLOAD_HOST_LIMIT ? name : UNREADABLE_HOST);
     io->was_connected = 0;
     ReleaseSRWLockExclusive(&io->place_lock);
 }

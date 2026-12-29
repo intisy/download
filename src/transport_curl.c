@@ -84,7 +84,8 @@ enum {
     CURLE_OPERATION_TIMEDOUT = 28,
     CURLE_PEER_FAILED_VERIFICATION_BEFORE_7_62 = 51,
     CURLE_PEER_FAILED_VERIFICATION = 60,
-    CURLE_SSL_CACERT_BADFILE = 77
+    CURLE_SSL_CACERT_BADFILE = 77,
+    CURLE_TOO_LARGE = 100
 };
 
 typedef struct curl_slist {
@@ -678,6 +679,16 @@ static int ended_before_its_head(const hop *current, int code) {
     return lacks_a_head(current) && (code == CURLE_OK || code == CURLE_PARTIAL_FILE);
 }
 
+/**
+ * Whether a header line passed the 100 KB libcurl takes of one, which ends the transfer before the library sees it.
+ *
+ * @implNote An older libcurl, 8.5.0 among them, tells it as a lack of memory and nothing sets the two apart, so that
+ * code counts only once the head has begun.
+ */
+static int met_a_line_too_long(const hop *current, int code) {
+    return current->is_in_head && (code == CURLE_TOO_LARGE || code == CURLE_OUT_OF_MEMORY);
+}
+
 static int failed_to_begin(int code) {
     return code == CURLE_FAILED_INIT || code == CURLE_COULDNT_RESOLVE_PROXY || code == CURLE_COULDNT_RESOLVE_HOST ||
            code == CURLE_OUT_OF_MEMORY || code == CURLE_SSL_CACERT_BADFILE;
@@ -739,6 +750,9 @@ static void settle_failure(const curl_api *api, curl_handle *curl, const hop *cu
         transfer_settle_cut(state, DOWNLOAD_CUT_SHORT);
     } else if (code == CURLE_OPERATION_TIMEDOUT) {
         settle_timeout(state, started);
+    } else if (met_a_line_too_long(current, code)) {
+        state->stop = STOP_HEAD_TOO_LARGE;
+        transfer_settle_stopped(state);
     } else if (current->lacked_a_socket || (failed_to_begin(code) && lacks_files_to_begin())) {
         refuse_for_open_files(state);
     } else if (is_certificate_refused(code)) {

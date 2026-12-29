@@ -283,7 +283,9 @@ Measured with WinHTTP of Windows 11 and libcurl 8.19.0 (2026-12-27):
   on macOS.
 - **WinHTTP refuses a head past 64 KiB** (12182), which answers as the library's own limit does. In about one of 200
   requests it answers such a head as one it cannot read instead (12152), so that answer is REFUSED naming the error and
-  not the limit, without the mark. libcurl takes 100 KB in one line and 300 KB in all.
+  not the limit, without the mark. libcurl takes 100 KB in one line and 300 KB in all, so a
+  longer line ends the transfer before the library sees it, as code 100, or in 8.5.0 as a lack of memory, 27. Once the
+  status line has come either is told as the library's own limit; a status line that long is told as libcurl tells it.
 - **A connection that closes inside the head** libcurl reports as a success, or as a body cut short when the length had
   come (8.5.0 and 8.18.0), so the library refuses every answer whose head did not end. Closed between the two bytes of
   the blank line, it hands over the lone carriage return from 8.18.0 on, which ends no head. WinHTTP refuses it by itself

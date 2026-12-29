@@ -142,7 +142,7 @@ files may be opened, since the resolver's answer does not tell the two apart ([p
 
 | fault | what it means | what helps |
 |---|---|---|
-| `DOWNLOAD_CERTIFICATE_UNTRUSTED` | its issuer is unknown here, as a company's or a self-made one is | installing the issuer's certificate in the system's store, by whoever trusts it |
+| `DOWNLOAD_CERTIFICATE_UNTRUSTED` | its issuer is unknown here, as a company's or a self-made one is | first checking that the certificate is that server's own; then, where no other fault is told, installing the issuer's certificate in the system's store, by whoever trusts it |
 | `DOWNLOAD_CERTIFICATE_OUT_OF_DATE` | expired, or not valid yet | this machine's date, or a new certificate |
 | `DOWNLOAD_CERTIFICATE_OF_ANOTHER_NAME` | it does not name the host asked for | the right name, or a certificate that has it |
 | `DOWNLOAD_CERTIFICATE_UNACCEPTABLE` | refused for anything else | a corrected certificate |

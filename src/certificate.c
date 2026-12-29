@@ -5,7 +5,8 @@
 
 #define FAULTS_CAPACITY 256
 
-#define TRUST_FIX "if you trust its issuer, install the issuer's certificate in the system's certificate store"
+#define TRUST_FIX                                                                                                      \
+    " own; if it is and you trust its issuer, install the issuer's certificate in the system's certificate store"
 
 typedef struct fault_text {
     unsigned fault;
@@ -30,12 +31,15 @@ static void tell_faults(unsigned faults, char *told, size_t capacity) {
     }
 }
 
-static const char *fix_for(unsigned faults) {
+/** @implNote libcurl tells the first fault alone, so an issuer that is not trusted may hide a certificate not its own. */
+static const char *fix_for(unsigned faults, certificate_holder holder) {
     if (faults == DOWNLOAD_CERTIFICATE_UNTRUSTED) {
-        return TRUST_FIX;
+        return holder == CERTIFICATE_OF_THE_PROXY ? "check that the certificate is the proxy's" TRUST_FIX
+                                                  : "check that the certificate is this server's" TRUST_FIX;
     }
     if ((faults & DOWNLOAD_CERTIFICATE_UNTRUSTED) != 0) {
-        return "have the certificate corrected first; then, " TRUST_FIX;
+        return "check the host's name and this machine's date, or ask whoever runs that machine to correct the "
+               "certificate; trusting its issuer would not be enough";
     }
     if (faults == DOWNLOAD_CERTIFICATE_OUT_OF_DATE) {
         return "check this machine's date, or ask whoever runs that machine to renew the certificate";
@@ -52,7 +56,7 @@ void download_refuse_certificate(transfer *state, const char *url, certificate_h
     char told[FAULTS_CAPACITY];
     int tells_reason = (faults & DOWNLOAD_CERTIFICATE_UNACCEPTABLE) != 0;
     tell_faults(faults, told, sizeof told);
-    download_refuse(state->answer, fix_for(faults), "%s was not fetched: the certificate of %s %s%s%s",
+    download_refuse(state->answer, fix_for(faults, holder), "%s was not fetched: the certificate of %s %s%s%s",
                     download_show_url(url, shown), holder == CERTIFICATE_OF_THE_PROXY ? "the proxy" : "its server", told,
                     tells_reason ? ": " : "", tells_reason ? reason : "");
     download_mark_certificate(state->answer, faults);

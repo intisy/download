@@ -1,6 +1,8 @@
 #if defined(__linux__)
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#elif !defined(_WIN32)
+#define _POSIX_C_SOURCE 200809L
 #endif
 
 #include <stddef.h>
@@ -10,6 +12,7 @@
 
 #include "check.h"
 #include "download/fetch.h"
+#include "environment_support.h"
 #include "http_fixture.h"
 #include "openssl_program.h"
 #include "request_support.h"
@@ -18,6 +21,9 @@
 #define SERVER_STARTS_WITHIN_MILLISECONDS 20000u
 #define MOMENT_MILLISECONDS 50u
 #define TOLD "told.txt"
+#define NOT_THE_ISSUER_ALONE                                                                                           \
+    "check the host's name and this machine's date, or ask whoever runs that machine to correct the certificate; "     \
+    "trusting its issuer would not be enough"
 
 /**
  * @file
@@ -127,7 +133,7 @@ static void expect_faults(const char *certificate, unsigned faults, const char *
     download_answer answer = fetch_from_a_server_with(certificate);
     printf("%s: %s; %s\n", certificate, answer.detail, answer.fix == NULL ? "" : answer.fix);
     if (answer.outcome != DOWNLOAD_REFUSED || answer.certificate_faults != faults || answer.host_unresolved ||
-        strstr(answer.detail, told) == NULL || strstr(answer.fix, fix) == NULL) {
+        strstr(answer.detail, told) == NULL || strcmp(answer.fix, fix) != 0) {
         fprintf(stderr, "%s: outcome %d, faults %llu\n", certificate, (int)answer.outcome,
                 (unsigned long long)answer.certificate_faults);
         check_failures++;
@@ -158,9 +164,9 @@ static void a_server_that_is_not_there_is_no_fault_of_a_certificate(void) {
 #if defined(_WIN32)
 static void every_fault_is_told_at_once(void) {
     expect_faults("expired.pem", DOWNLOAD_CERTIFICATE_UNTRUSTED | DOWNLOAD_CERTIFICATE_OUT_OF_DATE,
-                  "does not trust and has expired", "corrected first");
+                  "does not trust and has expired", NOT_THE_ISSUER_ALONE);
     expect_faults("elsewhere.pem", DOWNLOAD_CERTIFICATE_UNTRUSTED | DOWNLOAD_CERTIFICATE_OF_ANOTHER_NAME,
-                  "does not trust and is for another name", "corrected first");
+                  "does not trust and is for another name", NOT_THE_ISSUER_ALONE);
 }
 #elif defined(__linux__)
 static void a_trusted_issuer_leaves_the_other_faults(void) {
@@ -168,9 +174,28 @@ static void a_trusted_issuer_leaves_the_other_faults(void) {
     download_answer answer = fetch_from_a_server_with("good.pem");
     CHECK(answer.outcome == DOWNLOAD_RECEIVED && answer.certificate_faults == 0 && answer.bytes > 0);
     download_answer_release(&answer);
-    expect_faults("expired.pem", DOWNLOAD_CERTIFICATE_OUT_OF_DATE, "has expired", "date");
-    expect_faults("elsewhere.pem", DOWNLOAD_CERTIFICATE_OF_ANOTHER_NAME, "is for another name", "name");
+    expect_faults("expired.pem", DOWNLOAD_CERTIFICATE_OUT_OF_DATE, "has expired",
+                  "check this machine's date, or ask whoever runs that machine to renew the certificate");
+    expect_faults("elsewhere.pem", DOWNLOAD_CERTIFICATE_OF_ANOTHER_NAME, "is for another name",
+                  "check the host's name, or ask whoever runs that machine for a certificate that has it");
     is_issuer_trusted = 0;
+}
+#endif
+
+#if !defined(_WIN32)
+/** WinHTTP speaks TLS to no proxy, so only libcurl meets a proxy's certificate. */
+static void a_proxys_certificate_is_told_as_the_proxys(void) {
+    char url[64];
+    openssl_program *server = start_server("good.pem", url, sizeof url);
+    download_answer answer = empty_answer();
+    set_variable("HTTPS_PROXY", url);
+    fetch("https://target.invalid/", &answer);
+    set_variable("HTTPS_PROXY", NULL);
+    openssl_stop(server);
+    printf("a proxy: %s; %s\n", answer.detail, answer.fix == NULL ? "" : answer.fix);
+    CHECK(answer.certificate_faults == DOWNLOAD_CERTIFICATE_UNTRUSTED && strstr(answer.detail, "the proxy") != NULL);
+    CHECK(answer.fix != NULL && strstr(answer.fix, "check that the certificate is the proxy's own; if it is") != NULL);
+    download_answer_release(&answer);
 }
 #endif
 
@@ -183,7 +208,12 @@ int main(void) {
         fprintf(stderr, "certificate_test: %s made no certificates in %s\n", DOWNLOAD_TEST_OPENSSL, folder);
         return 1;
     }
-    expect_faults("good.pem", DOWNLOAD_CERTIFICATE_UNTRUSTED, "does not trust", "store");
+    expect_faults("good.pem", DOWNLOAD_CERTIFICATE_UNTRUSTED, "does not trust",
+                  "check that the certificate is this server's own; if it is and you trust its issuer, install the issuer's "
+                  "certificate in the system's certificate store");
+#if !defined(_WIN32)
+    a_proxys_certificate_is_told_as_the_proxys();
+#endif
 #if defined(_WIN32)
     every_fault_is_told_at_once();
 #elif defined(__linux__)

@@ -17,6 +17,9 @@ int download_request_is_get(const download_request *request);
 
 int download_request_is_head(const download_request *request);
 
+/** Whether the request sends `Content-Length: 0`: an empty body was given, or a POST or a PUT was given none. */
+int download_request_tells_an_empty_body(const download_request *request);
+
 /**
  * Checks a full-shape request before anything is sent; 0 with the answer REFUSED naming what is wrong, the url as
  * `shown_url` tells it.

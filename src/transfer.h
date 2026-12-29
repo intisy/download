@@ -23,14 +23,18 @@ typedef enum transfer_stop {
     STOP_IDLE
 } transfer_stop;
 
+#define DOWNLOAD_USER_AGENT "download"
+
 /**
  * What takes an answer's head and body: memory, a file or the caller's stream. `takes_every_status` is set for a
- * stream, which hears the body of any final status; the others take a 2xx body only. `header`, NULL for one that wants
- * none, hears each header of the final answer before `head`.
+ * stream, which hears the body of any final status; the others take a 2xx body only. `names_the_library` is set for a
+ * whole fetch, which sends DOWNLOAD_USER_AGENT where the caller names none; a stream may carry someone else's request.
+ * `header`, NULL for one that wants none, hears each header of the final answer before `head`.
  */
 typedef struct transfer_consumer {
     void *context;
     int takes_every_status;
+    int names_the_library;
     transfer_stop (*head)(void *context, long status, const char *const *values, size_t count, int declared_known,
                           uint64_t declared);
     transfer_stop (*bytes)(void *context, const uint8_t *bytes, size_t length);

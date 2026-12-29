@@ -29,10 +29,14 @@ extern "C" {
  * One request. `url` is https, or plain http to `localhost`, `127.0.0.1` or `[::1]` alone, which is sent straight there
  * past any proxy the system or the environment names, but for what `user_listed` adds. `method` NULL is GET, otherwise 1 to 16 capital letters; a GET
  * carries no body, and a HEAD answer is taken without one. `body` with `body_length` and `content_type` are what a write sends.
+ * A `body` that is not NULL with a `body_length` of 0 is an empty one and sends `Content-Length: 0` with any method that
+ * may carry a body; a NULL `body` sends none, except for POST and PUT, which say 0.
  * `header_lines`, NULL-terminated whole `Name: value` lines, are sent on every hop, so they may not carry
  * Authorization, Proxy-Authorization or Cookie. No line may carry Content-Length or Transfer-Encoding, which the
  * library sends itself. `authorization` is the whole value of an Authorization header.
- * A header whose value is empty is sent so; NULL sends none.
+ * A header whose value is empty is sent so; NULL sends none. A stream sends no header of the library's own beyond what a
+ * connection needs, since its request may be someone else's; a whole fetch into memory, a file or the store sends
+ * `User-Agent: download` where the caller names none.
  * `etag` and `last_modified` are validators a previous answer carried. `deadline_milliseconds` bounds the whole
  * transfer, `idle_milliseconds` the wait for any next byte, and `connect_milliseconds` the connection (0 is 15
  * seconds, never past the deadline); 0 sets none for the first two, at least one of them must be set, and none may

@@ -92,7 +92,7 @@ static int sets_a_holdable_limit(const download_request *request) {
 void download_fetch_into_memory(const download_request *request, download_answer *answer) {
     int limited = sets_a_holdable_limit(request);
     memory_body body = {answer, limited ? request->byte_limit : 0, 0, 0};
-    transfer_consumer consumer = {&body, 0, memory_head, memory_bytes, NULL};
+    transfer_consumer consumer = {&body, 0, 1, memory_head, memory_bytes, NULL};
     if (!limited) {
         transfer state;
         if (transfer_start(&state, request, answer, &consumer)) {
@@ -146,7 +146,8 @@ void download_fetch_streamed(const download_request *request, const download_str
                              download_answer *answer) {
     download_stream full;
     int usable = read_stream(stream, &full);
-    transfer_consumer consumer = {&full, 1, stream_head, stream_bytes, full.header == NULL ? NULL : stream_header};
+    transfer_consumer consumer = {&full, 1, 0, stream_head, stream_bytes,
+                                  full.header == NULL ? NULL : stream_header};
     if (!usable) {
         transfer state;
         if (transfer_start(&state, request, answer, &consumer)) {

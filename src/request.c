@@ -37,6 +37,13 @@ int download_request_is_head(const download_request *request) {
     return strcmp(download_request_method(request), "HEAD") == 0;
 }
 
+int download_request_tells_an_empty_body(const download_request *request) {
+    const char *method = download_request_method(request);
+    int is_told_without_one = strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0;
+    return request->body_length == 0 && !download_request_is_head(request) &&
+           (request->body != NULL || is_told_without_one);
+}
+
 static int is_method_text(const char *method) {
     size_t length = strlen(method);
     if (length == 0 || length > METHOD_LENGTH_LIMIT) {

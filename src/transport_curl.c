@@ -455,11 +455,18 @@ static int append_header(const curl_api *api, curl_slist **headers, const char *
     return grown != NULL;
 }
 
-/** Keeps libcurl from naming a form as the type of a body the request gives none; 0 when memory ran out. */
-static int withhold_content_type(const curl_api *api, curl_slist **headers) {
-    curl_slist *grown = api->slist_append(*headers, "Content-Type:");
+/** Keeps libcurl from adding a header of its own, given as `Name:`; 0 when memory ran out. */
+static int withhold(const curl_api *api, curl_slist **headers, const char *name) {
+    curl_slist *grown = api->slist_append(*headers, name);
     *headers = grown != NULL ? grown : *headers;
     return grown != NULL;
+}
+
+/** @implNote Of a body the request gives no type libcurl says it is a form, and of a large one it asks leave first. */
+static int withhold_unnamed_headers(const curl_api *api, const download_request *request, curl_slist **headers) {
+    int names_no_type = !download_request_is_get(request) && request->content_type == NULL;
+    return withhold(api, headers, "Accept:") && withhold(api, headers, "Expect:") &&
+           (!names_no_type || withhold(api, headers, "Content-Type:"));
 }
 
 /** The request's header lines; *built is 0 when memory ran out. */
@@ -469,8 +476,7 @@ static curl_slist *request_headers(const curl_api *api, const hop *current, int 
     const char *const names[] = {"If-None-Match: ", "If-Modified-Since: ", "Authorization: ", "Content-Type: "};
     const char *const values[] = {request->etag, request->last_modified,
                                   current->is_authorized ? request->authorization : NULL, request->content_type};
-    int names_no_type = !download_request_is_get(request) && request->content_type == NULL;
-    *built = !names_no_type || withhold_content_type(api, &headers);
+    *built = withhold_unnamed_headers(api, request, &headers);
     for (size_t index = 0; index < sizeof names / sizeof names[0] && *built; index++) {
         *built = values[index] == NULL || append_header(api, &headers, names[index], values[index]);
     }
@@ -491,6 +497,9 @@ static curl_slist *request_headers(const curl_api *api, const hop *current, int 
 static int configure_write(const curl_api *api, curl_handle *curl, const download_request *request) {
     if (download_request_is_head(request)) {
         return api->easy_setopt(curl, CURLOPT_NOBODY, 1L) == CURLE_OK;
+    }
+    if (request->body_length == 0 && !download_request_tells_an_empty_body(request)) {
+        return api->easy_setopt(curl, CURLOPT_CUSTOMREQUEST, download_request_method(request)) == CURLE_OK;
     }
     curl_off_t length = (curl_off_t)request->body_length;
     const char *bytes = request->body_length == 0 ? "" : (const char *)request->body;
@@ -650,7 +659,8 @@ static int configure(const curl_api *api, curl_handle *curl, hop *current, curl_
            configure_proxy(api, curl, current->proxy) && configure_sockets(api, curl, current) &&
            configure_limits(api, curl, current->state, current, started) &&
            api->easy_setopt(curl, CURLOPT_NOSIGNAL, 1L) == CURLE_OK && leave_lookups_behind(api, curl) &&
-           api->easy_setopt(curl, CURLOPT_USERAGENT, "download") == CURLE_OK &&
+           (!current->state->consumer.names_the_library ||
+            api->easy_setopt(curl, CURLOPT_USERAGENT, DOWNLOAD_USER_AGENT) == CURLE_OK) &&
            api->easy_setopt(curl, CURLOPT_ERRORBUFFER, error_buffer) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_function) == CURLE_OK &&
            api->easy_setopt(curl, CURLOPT_HEADERDATA, (void *)current) == CURLE_OK &&

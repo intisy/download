@@ -146,6 +146,16 @@ There is no way to have a refused certificate accepted: no option, no variable. 
 was shown for, after a redirect the redirect's, and says so when it is an https proxy's own
 ([platforms.md](platforms.md#what-each-stack-tells-of-a-refused-certificate)).
 
+## What a request carries
+
+**A stream sends no header its caller did not name**, but for `Host`, `Connection` and the framing of a body: no
+`User-Agent`, `Accept` or `Expect`, so a request that passes through someone else's stays as it was. A whole fetch into
+memory, a file or the store is the library's own errand and says `User-Agent: download` where the caller names none, since
+some servers refuse a request without one. `Accept` and `Expect` are added for nobody (`bare_request_test`).
+
+**An empty body is not a missing one**: `body` set with `body_length` 0 sends `Content-Length: 0` with every method that
+may carry a body. `body` NULL sends none, except for POST and PUT, which say 0 either way, as HTTP asks of them.
+
 ## Response headers by name
 
 `response_header_names` lists the headers the caller wants; `answer->header_values` holds each one's value in the

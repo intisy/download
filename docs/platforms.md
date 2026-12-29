@@ -261,6 +261,9 @@ Measured with WinHTTP of Windows 11 and libcurl 8.19.0 (2026-12-27):
   `User-Agent`, `Accept`, `Authorization` and others) included. libcurl drops a line `X-A:` without a word and sends
   `X-A:` for `X-A;`, so the library writes the second (`transport_test`). Only an empty `Connection` is left out, by
   WinHTTP and by libcurl 8.18.0, while 8.5.0 sends it (measured 2026-12-28).
+- **What each adds unasked** (measured 2026-12-29): libcurl `Accept: */*`, and `Expect: 100-continue` for a body past
+  1 MB, which waits up to a second for leave; both are withheld. WinHTTP says `Content-Length: 0` for a POST and a PUT
+  without a body and for no other method.
 - **What breaks the rules of HTTP**: WinHTTP refuses by itself (12152) a name with a carriage return, a zero byte, a
   blank or a letter past ASCII inside, an empty one, and a value with a control character. libcurl hands all of them on
   but the zero byte, so the library holds the rule itself (`answer_head_test`). A blank between a name and

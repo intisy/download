@@ -295,13 +295,13 @@ static int is_option_refused(int first_refusal) {
     return refused_sign_in_options >= first_refusal;
 }
 
-static HINTERNET open_session(int direct) {
+static HINTERNET open_session(int direct, const wchar_t *agent) {
     if (!direct && system_proxy_stand_in != NULL) {
-        return WinHttpOpen(L"download", WINHTTP_ACCESS_TYPE_NAMED_PROXY, system_proxy_stand_in,
+        return WinHttpOpen(agent, WINHTTP_ACCESS_TYPE_NAMED_PROXY, system_proxy_stand_in,
                            system_bypass_stand_in, WINHTTP_FLAG_ASYNC);
     }
     DWORD access = direct ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
-    return WinHttpOpen(L"download", access, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
+    return WinHttpOpen(agent, access, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
 }
 #else
 static int resolve_as_told(HINTERNET request) {
@@ -334,9 +334,9 @@ static int is_option_refused(int first_refusal) {
  * @implNote A session that is not direct takes the proxy the user's system settings name, a PAC script or WPAD
  * included (Windows 8.1 and later), which is what lets a machine behind a corporate proxy fetch.
  */
-static HINTERNET open_session(int direct) {
+static HINTERNET open_session(int direct, const wchar_t *agent) {
     DWORD access = direct ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
-    return WinHttpOpen(L"download", access, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
+    return WinHttpOpen(agent, access, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
 }
 #endif
 
@@ -381,6 +381,8 @@ static char *request_headers(const download_request *request, int is_authorized)
     length = append_line(headers, size, length, "If-Modified-Since: ", request->last_modified);
     length = append_line(headers, size, length, "Authorization: ", authorization);
     length = append_line(headers, size, length, "Content-Type: ", request->content_type);
+    length = append_line(headers, size, length, "Content-Length: ",
+                         download_request_tells_an_empty_body(request) ? "0" : NULL);
     length = append_lines(headers, size, length, request->header_lines);
     append_lines(headers, size, length, secret);
     return headers;
@@ -1114,11 +1116,13 @@ static void ask_when_callbacks_have_left(HINTERNET session, hop_io *io) {
     io->tells_when_left = WinHttpSetOption(session, WINHTTP_OPTION_UNLOAD_NOTIFY_EVENT, &io->left, sizeof io->left);
 }
 
-static int open_handles(const download_request *request, hop *current, winhttp_handles *handles) {
+static int open_handles(const download_request *request, int names_the_library, hop *current,
+                        winhttp_handles *handles) {
     wchar_t method[METHOD_CAPACITY];
     wide_method(request, method, METHOD_CAPACITY);
     memset(handles, 0, sizeof *handles);
-    handles->session = open_session(current->proxy->way != PROXY_OF_THE_SYSTEM);
+    handles->session = open_session(current->proxy->way != PROXY_OF_THE_SYSTEM,
+                                    names_the_library ? L"" DOWNLOAD_USER_AGENT : NULL);
     if (handles->session == NULL || !set_timeouts(handles->session, request)) {
         return 0;
     }
@@ -1207,7 +1211,7 @@ static void take_hop_through(transfer *state, hop *current) {
     memset(&handles, 0, sizeof handles);
     if (!start_io(&current->io)) {
         download_out_of_memory(state->answer);
-    } else if (!open_handles(&state->request, current, &handles)) {
+    } else if (!open_handles(&state->request, state->consumer.names_the_library, current, &handles)) {
         refuse_unopened(state, current, &handles, GetLastError());
     } else {
         exchange(state, current);

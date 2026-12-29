@@ -11,6 +11,8 @@ The tests. Every rule of the design is a test against `http_fixture.c`, a loopba
 - [file_test.c](../../../test/file_test.c) - the file path: the pinned hash, the partial file never left, the destination kept on every failure
 - [http_fixture.c](../../../test/http_fixture.c) - the loopback server and CONNECT proxy
 - [http_fixture.h](../../../test/http_fixture.h) - the routes and proxy modes a test describes
+- [kept_session_module.c](../../../test/kept_session_module.c) - a DLL with its own copy of the library, for the test below
+- [kept_session_test.c](../../../test/kept_session_test.c) - on Windows, the handles of a process counted over many requests, 1000 loads of a DLL, two copies, threads and a kept session refused at first
 - [lateness.h](../../../test/lateness.h) - how late this PC wakes a thread, and the repeat of a test that checks a time and failed then; any other test runs once
 - [memory_test.c](../../../test/memory_test.c) - every allocation a fetch makes, failed one at a time, answers OUT_OF_MEMORY carrying nothing; a declared length reserves no more than a step
 - [network_test.c](../../../test/network_test.c) - a pinned file fetched over the real stack, directly and through a relayed tunnel

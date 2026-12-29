@@ -14,6 +14,8 @@ The library's sources. A request is checked in `request.c` before anything is se
 - [headers.c](../../../src/headers.c) - the headers of an answer kept in the order they came until its consumer has heard them
 - [headers.h](../../../src/headers.h) - that list, and which headers HTTP allows
 - [hooks.h](../../../src/hooks.h) - the test hooks, compiled only into the test build of the library
+- [kept_session_windows.c](../../../src/kept_session_windows.c) - the one WinHTTP session a process keeps open, so its requests leave no handle behind
+- [kept_session_windows.h](../../../src/kept_session_windows.h) - keeping it, asked before every request
 - [memory.c](../../../src/memory.c) - the one allocator, which overwrites each block before it frees it, and which the test build can make fail at any allocation
 - [memory_internal.h](../../../src/memory_internal.h) - the allocator, and the overwrite of what stands outside its blocks
 - [proxy.c](../../../src/proxy.c) - which proxy a hop takes: the request's, the one the variables name by libcurl's rules, the system's or none, and what a refused one is told

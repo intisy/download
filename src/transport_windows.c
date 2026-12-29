@@ -1,5 +1,6 @@
 #include "cancel_internal.h"
 #include "hooks.h"
+#include "kept_session_windows.h"
 #include "memory_internal.h"
 #include "proxy.h"
 #include "request.h"
@@ -541,8 +542,8 @@ static char *redirect_target(HINTERNET handle, const wchar_t *current, int *out_
 
 /**
  * One hop's asynchronous calls: WinHTTP's completion callback records each call's result and signals `completed`,
- * `connected` once the request itself is on its way, and `closed` once the request handle is gone; a token's stop
- * signals `stop`. The headers and the read buffer the calls were given live here until `closed`.
+ * `connected` once the request itself is on its way, and `closed` once the request handle is gone; WinHTTP signals
+ * `left` once the session's last callback has returned, and a token's stop `stop`. The headers and the read buffer the calls were given live here until `closed`.
  *
  * @implNote The transfer's own thread opens, uses and closes every handle, and nothing else ever closes one: a stop,
  * the idle deadline and the overall deadline end a wait, and the thread then closes the handle itself. So no handle
@@ -553,10 +554,12 @@ typedef struct hop_io {
     HANDLE completed;
     HANDLE connected;
     HANDLE closed;
+    HANDLE left;
     HANDLE stop;
     DWORD error;
     DWORD bytes;
     int callback_set;
+    int tells_when_left;
     wchar_t *headers;
     uint8_t *chunk;
 } hop_io;
@@ -598,14 +601,15 @@ static int start_io(hop_io *io) {
     io->completed = CreateEventW(NULL, FALSE, FALSE, NULL);
     io->connected = CreateEventW(NULL, TRUE, FALSE, NULL);
     io->closed = CreateEventW(NULL, TRUE, FALSE, NULL);
+    io->left = CreateEventW(NULL, TRUE, FALSE, NULL);
     io->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
     io->chunk = download_allocate(READ_CHUNK);
-    return io->completed != NULL && io->connected != NULL && io->closed != NULL && io->stop != NULL &&
-           io->chunk != NULL;
+    return io->completed != NULL && io->connected != NULL && io->closed != NULL && io->left != NULL &&
+           io->stop != NULL && io->chunk != NULL;
 }
 
 static void end_io(hop_io *io) {
-    HANDLE events[] = {io->completed, io->connected, io->closed, io->stop};
+    HANDLE events[] = {io->completed, io->connected, io->closed, io->left, io->stop};
     for (size_t index = 0; index < sizeof events / sizeof events[0]; index++) {
         if (events[index] != NULL) {
             CloseHandle(events[index]);
@@ -1074,6 +1078,17 @@ static void allow_fast_fallback(HINTERNET session) {
     }
 }
 
+/**
+ * Has WinHTTP tell when no thread of its own is inside this module's callback any more. A Windows that does not know
+ * the option leaves the last moments of a callback unwatched.
+ *
+ * @implNote A callback that has signalled still has to return, and a DLL unloaded right after its request took the code
+ * away under it: the process crashed once in about 5,000 unloads.
+ */
+static void ask_when_callbacks_have_left(HINTERNET session, hop_io *io) {
+    io->tells_when_left = WinHttpSetOption(session, WINHTTP_OPTION_UNLOAD_NOTIFY_EVENT, &io->left, sizeof io->left);
+}
+
 static int open_handles(const download_request *request, hop *current, winhttp_handles *handles) {
     wchar_t method[METHOD_CAPACITY];
     wide_method(request, method, METHOD_CAPACITY);
@@ -1083,6 +1098,7 @@ static int open_handles(const download_request *request, hop *current, winhttp_h
         return 0;
     }
     allow_fast_fallback(handles->session);
+    ask_when_callbacks_have_left(handles->session, &current->io);
     handles->connection = WinHttpConnect(handles->session, current->parts->host, current->parts->port, 0);
     if (handles->connection == NULL) {
         return 0;
@@ -1111,7 +1127,7 @@ static int open_handles(const download_request *request, hop *current, winhttp_h
                                         use_proxy(current->proxy, handles->request, &handles->out_of_memory));
 }
 
-/** Closes the hop's handles, waiting for the request handle's last callback before anything it touches goes. */
+/** Closes the hop's handles, waiting for the last callback before anything it touches, or its own code, goes. */
 static void close_handles(winhttp_handles *handles, hop_io *io) {
     if (handles->request != NULL) {
         WinHttpCloseHandle(handles->request);
@@ -1124,6 +1140,9 @@ static void close_handles(winhttp_handles *handles, hop_io *io) {
     }
     if (handles->session != NULL) {
         WinHttpCloseHandle(handles->session);
+        if (io->tells_when_left) {
+            WaitForSingleObject(io->left, INFINITE);
+        }
     }
 }
 
@@ -1221,5 +1240,6 @@ static void take_hops(transfer *state) {
 }
 
 void download_transport_run(transfer *state) {
+    download_keep_session();
     take_hops(state);
 }

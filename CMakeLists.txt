@@ -22,7 +22,7 @@ function(download_strict_warnings target)
 endfunction()
 
 if(WIN32)
-    set(download_platform_sources src/transport_windows.c src/file_system_windows.c)
+    set(download_platform_sources src/transport_windows.c src/kept_session_windows.c src/file_system_windows.c)
     set(download_platform_libraries Winhttp Shlwapi Crypt32 Bcrypt)
 else()
     find_package(Threads REQUIRED)

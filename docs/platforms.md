@@ -167,6 +167,34 @@ pausing 700 ms between parts, the first part reached the sink well before the la
   are checked in the transfer-info callback, which libcurl calls at least once a second while it waits and on every
   read while bytes flow. A stop therefore lands within about a second on libcurl and at once on WinHTTP.
 
+## The session kept open on Windows
+
+Each time the last WinHTTP session of a process closes after a request, WinHTTP leaves one event handle behind for good.
+A request opens and closes a session of its own, so 300 requests one after another left 299 handles. The library
+therefore keeps one more session open (`kept_session_windows.c`). Measured 2026-12-29 on Windows 11 build 26300 and held
+by `kept_session_test`:
+
+| what | handles without it | with it |
+|---|---|---|
+| 300 requests | +299 | 0 |
+| 1000 times: a DLL with the library loaded, one request, unloaded | +1004 | +4 |
+| 300 requests of a second copy, the first one unloaded | +308 | +4 |
+
+- **It is opened by the first request and never closed**, neither by an unload nor in `DllMain`: Windows takes it back
+  with the process. Closing it on an unload would leave the very handle it saves.
+- **All copies of the library in a process share one.** The copy that opens it says so in the process's own atom table,
+  which no other process can read or write. Copies whose first requests come at the same moment open one each. WinHTTP
+  itself is pinned, since the session outlives the DLL that opened it; that DLL still unloads.
+- **Nothing passes between requests through it**: no request is made with it, and WinHTTP holds cookies, connections,
+  proxies and sign-ins per session. A cookie set by each answer came back in no request.
+- **When it cannot be opened** the request goes on without it and the next one tries again.
+- **A DLL may be unloaded as soon as its last request has answered.** WinHTTP's thread could still be returning from the
+  library's callback then, and died in the code just taken away: 4 times in about 27,000 loads on a busy PC. Each
+  request now waits until the session's last callback has returned (`WINHTTP_OPTION_UNLOAD_NOTIFY_EVENT`): none in 36,000.
+  A Windows that does not know the option keeps the gap.
+- **At rest it costs nothing that shows**: 45 s after 20 requests a process had 190 handles, 9 threads and 2.1 MB with
+  it, 207, 10 and 2.3 MB without.
+
 ## What the stacks keep in freed memory
 
 The library overwrites its own blocks before it frees them. What it hands over is copied by the stack, and neither

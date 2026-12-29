@@ -62,6 +62,27 @@ endif()
 
 if(WIN32)
     download_test(system_proxy_test download_test_hooks http_fixture.c)
+
+    function(download_module name library)
+        add_library(${name} MODULE kept_session_module.c)
+        target_link_libraries(${name} PRIVATE ${library})
+        target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR}/src)
+        download_strict_warnings(${name})
+    endfunction()
+    download_module(kept_session_shipped download)
+    download_module(kept_session_hooked download_test_hooks)
+
+    add_executable(kept_session_test kept_session_test.c http_fixture.c)
+    target_include_directories(kept_session_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+    target_link_libraries(kept_session_test PRIVATE ws2_32)
+    target_compile_definitions(kept_session_test PRIVATE
+        MODULE_AS_SHIPPED="$<TARGET_FILE:kept_session_shipped>" MODULE_WITH_HOOKS="$<TARGET_FILE:kept_session_hooked>")
+    add_dependencies(kept_session_test kept_session_shipped kept_session_hooked)
+    download_strict_warnings(kept_session_test)
+    foreach(case requests reloads copies threads refused)
+        add_test(NAME kept_session_${case} COMMAND kept_session_test ${case})
+        set_tests_properties(kept_session_${case} PROPERTIES TIMEOUT 180)
+    endforeach()
 endif()
 
 download_test(memory_test download_test_hooks http_fixture.c scratch.c)

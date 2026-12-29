@@ -13,7 +13,7 @@ typedef enum proxy_way {
 /**
  * How one hop leaves. PROXY_NAMED goes through `scheme`://`host`:`port`, with `user` and `password` both given or both
  * NULL, which the request named, or `variable` of the environment. `value` is the variable's own text, which the user
- * and the password point into.
+ * and the password point into. A proxy the system names has a `host` only once the stack told it, and then no port.
  */
 typedef struct hop_proxy {
     proxy_way way;
@@ -41,6 +41,18 @@ void download_release_proxy(hop_proxy *proxy);
 
 /** Settles a hop whose proxy answered the CONNECT with status, which was no 2xx. */
 void download_refuse_tunnel(const transfer *state, const hop_proxy *proxy, long status);
+
+/** Marks the answer, already refused, with the request's own proxy as one that cannot be used. */
+void download_mark_unusable_proxy(download_answer *answer, const char *proxy);
+
+/** Settles a hop whose proxy refused it for `reason` before a tunnel stood, over the login when `wants_sign_in`. */
+void download_refuse_by_proxy(const transfer *state, const hop_proxy *proxy, int wants_sign_in, const char *reason);
+
+/** Settles a hop whose proxy was not reached, for `reason`. */
+void download_refuse_unreached_proxy(const transfer *state, const hop_proxy *proxy, const char *reason);
+
+/** Tells of an answer already cut off by a time limit that the hop's proxy was not reached by then. */
+void download_blame_unreached_proxy(const transfer *state, const hop_proxy *proxy);
 
 /** Settles a hop that failed for `reason`, telling the variable that named its proxy. */
 void download_refuse_unfetched(const transfer *state, const hop_proxy *proxy, const char *reason);

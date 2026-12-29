@@ -52,6 +52,8 @@ download_test(bare_request_test download http_fixture.c)
 
 download_test(proxy_test download http_fixture.c)
 
+download_test(proxy_fault_test download_test_hooks http_fixture.c)
+
 download_test(plain_proxy_test download_test_hooks http_fixture.c)
 
 download_test(environment_proxy_test download_test_hooks http_fixture.c)

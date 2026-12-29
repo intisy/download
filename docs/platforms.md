@@ -264,6 +264,10 @@ Measured with WinHTTP of Windows 11 and libcurl 8.19.0 (2026-12-27):
 - **What each adds unasked** (measured 2026-12-29): libcurl `Accept: */*`, and `Expect: 100-continue` for a body past
   1 MB, which waits up to a second for leave; both are withheld. WinHTTP says `Content-Length: 0` for a POST and a PUT
   without a body and for no other method.
+- **What each tells of a proxy that failed** (measured 2026-12-29): WinHTTP never says that the system's settings gave
+  it a proxy, but it looks up one name, and that is then the proxy's and not the url's. libcurl says it for a named proxy
+  by its error codes, and since 7.73 why a SOCKS proxy refused; an older one tells a refused login as any refusal.
+  Whether a proxy took the connection before a time limit is read from the socket as it closes.
 - **What breaks the rules of HTTP**: WinHTTP refuses by itself (12152) a name with a carriage return, a zero byte, a
   blank or a letter past ASCII inside, an empty one, and a value with a control character. libcurl hands all of them on
   but the zero byte, so the library holds the rule itself (`answer_head_test`). A blank between a name and

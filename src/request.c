@@ -2,6 +2,7 @@
 #include "address.h"
 #include "headers.h"
 #include "hooks.h"
+#include "proxy.h"
 #include "text.h"
 #include "transfer.h"
 #include "url.h"
@@ -245,6 +246,7 @@ int download_request_is_usable(const download_request *request, const char *show
                         "name the proxy as http://host:port, its host a name or an address, with a user and password "
                         "both or neither, for an https url whose host is not this machine's loopback",
                         "the proxy the request for %s names is not usable", shown_url);
+        download_mark_unusable_proxy(answer, request->proxy);
         return 0;
     }
     return 1;

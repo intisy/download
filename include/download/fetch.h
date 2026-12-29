@@ -20,6 +20,8 @@ extern "C" {
 
 /** Room for the longest detail whole: two urls as a detail tells them, 1024 bytes each, and what is said of them. */
 #define DOWNLOAD_DETAIL_SIZE 2304
+#define DOWNLOAD_PROXY_SIZE 280
+#define DOWNLOAD_PROXY_VARIABLE_SIZE 16
 /** The most an answer's headers may take, each counted as its name, its value and 4 bytes; a longer head is REFUSED. */
 #define DOWNLOAD_HEAD_LIMIT 65536u
 #define DOWNLOAD_NETWORK_FIX "check the network, then try again"
@@ -128,6 +130,20 @@ typedef enum download_certificate_fault {
     DOWNLOAD_CERTIFICATE_UNACCEPTABLE = 8
 } download_certificate_fault;
 
+/** Why the proxy failed a request, before the server was asked. */
+typedef enum download_proxy_fault {
+    DOWNLOAD_PROXY_UNUSABLE = 1,
+    DOWNLOAD_PROXY_NOT_REACHED = 2,
+    DOWNLOAD_PROXY_WANTS_SIGN_IN = 3,
+    DOWNLOAD_PROXY_REFUSED_TUNNEL = 4
+} download_proxy_fault;
+
+typedef enum download_proxy_source {
+    DOWNLOAD_PROXY_FROM_REQUEST = 1,
+    DOWNLOAD_PROXY_FROM_VARIABLE = 2,
+    DOWNLOAD_PROXY_FROM_SYSTEM = 3
+} download_proxy_source;
+
 /**
  * What a transfer found. STATUS carries the final status; CUT_OFF its `cut`, and `declared` for a body cut short;
  * TOO_LARGE a body past the byte limit, refused before reading when `declared_known`; REFUSED and the other failures a
@@ -141,7 +157,10 @@ typedef enum download_certificate_fault {
  * opened carries that mark and not `host_unresolved`, since no system tells the two apart there. `head_too_large` is 1 for
  * a REFUSED answer whose headers passed DOWNLOAD_HEAD_LIMIT. `certificate_faults` holds every download_certificate_fault
  * the system told of the certificate of the server, or of an https proxy, for a REFUSED answer that failed on it, and 0
- * for any other answer; libcurl tells the first fault it finds alone.
+ * for any other answer; libcurl tells the first fault it finds alone. `proxy_fault` is the one download_proxy_fault a
+ * REFUSED or CUT_OFF answer failed on, and 0 for any other answer; `proxy_source` is then the download_proxy_source that
+ * named the proxy, `proxy_variable` the variable's name for one that did, and `proxy` the proxy as `scheme://host:port`,
+ * never with its login: without the port for the system's own, and empty for a value no address can be read from.
  * Everything allocated is released with download_answer_release.
  */
 typedef struct download_answer {
@@ -165,6 +184,10 @@ typedef struct download_answer {
     uint64_t open_file_limit;
     uint64_t head_too_large;
     uint64_t certificate_faults;
+    uint64_t proxy_fault;
+    uint64_t proxy_source;
+    char proxy_variable[DOWNLOAD_PROXY_VARIABLE_SIZE];
+    char proxy[DOWNLOAD_PROXY_SIZE];
 } download_answer;
 
 /**

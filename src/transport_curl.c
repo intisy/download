@@ -45,6 +45,7 @@ enum {
     CURLOPT_CUSTOMREQUEST = 10036,
     CURLOPT_XFERINFODATA = 10057,
     CURLOPT_OPENSOCKETDATA = 10164,
+    CURLOPT_CLOSESOCKETDATA = 10209,
     CURLOPT_PROXYUSERNAME = 10175,
     CURLOPT_PROXYPASSWORD = 10176,
     CURLOPT_NOPROXY = 10177,
@@ -52,6 +53,7 @@ enum {
     CURLOPT_WRITEFUNCTION = 20011,
     CURLOPT_HEADERFUNCTION = 20079,
     CURLOPT_OPENSOCKETFUNCTION = 20163,
+    CURLOPT_CLOSESOCKETFUNCTION = 20208,
     CURLOPT_XFERINFOFUNCTION = 20219,
     CURLOPT_NOPROGRESS = 43,
     CURLOPT_NOBODY = 44,
@@ -72,6 +74,14 @@ enum {
 enum { CURLINFO_STRING = 0x100000, CURLINFO_LONG = 0x200000 };
 enum { CURLINFO_REDIRECT_URL = CURLINFO_STRING + 31, CURLINFO_HTTP_CONNECTCODE = CURLINFO_LONG + 22 };
 enum { CURLINFO_SSL_VERIFYRESULT = CURLINFO_LONG + 13, CURLINFO_PROXY_SSL_VERIFYRESULT = CURLINFO_LONG + 47 };
+enum { CURLINFO_PROXY_ERROR = CURLINFO_LONG + 59 };
+enum {
+    CURLPX_LONG_PASSWORD = 10,
+    CURLPX_LONG_USER = 11,
+    CURLPX_NO_AUTH = 12,
+    CURLPX_RESOLVE_HOST = 27,
+    CURLPX_USER_REJECTED = 33
+};
 enum { CURLPROTO_HTTP = 1, CURLPROTO_HTTPS = 2 };
 enum { CURLAUTH_BASIC = 1, CURLHEADER_SEPARATE = 1, CURL_GLOBAL_DEFAULT = 3 };
 enum {
@@ -79,12 +89,14 @@ enum {
     CURLE_FAILED_INIT = 2,
     CURLE_COULDNT_RESOLVE_PROXY = 5,
     CURLE_COULDNT_RESOLVE_HOST = 6,
+    CURLE_COULDNT_CONNECT = 7,
     CURLE_PARTIAL_FILE = 18,
     CURLE_OUT_OF_MEMORY = 27,
     CURLE_OPERATION_TIMEDOUT = 28,
     CURLE_PEER_FAILED_VERIFICATION_BEFORE_7_62 = 51,
     CURLE_PEER_FAILED_VERIFICATION = 60,
     CURLE_SSL_CACERT_BADFILE = 77,
+    CURLE_PROXY = 97,
     CURLE_TOO_LARGE = 100
 };
 
@@ -113,6 +125,7 @@ struct curl_sockaddr {
 
 typedef void curl_handle;
 typedef int (*curl_socket_function)(void *, curlsocktype, struct curl_sockaddr *);
+typedef int (*curl_close_function)(void *, int);
 typedef size_t (*curl_data_function)(char *, size_t, size_t, void *);
 typedef int (*curl_progress_function)(void *, curl_off_t, curl_off_t, curl_off_t, curl_off_t);
 
@@ -287,6 +300,7 @@ typedef struct hop {
     int location_seen;
     int redirecting;
     int lacked_a_socket;
+    int was_connected;
     unsigned long long last_activity;
 } hop;
 
@@ -594,6 +608,17 @@ static int open_socket(void *context, curlsocktype purpose, struct curl_sockaddr
     return opened;
 }
 
+/** @implNote A closing socket still tells whether it ever connected, which every libcurl reports in its own way. */
+static int close_socket(void *context, int opened) {
+    hop *current = context;
+    struct sockaddr_storage peer;
+    socklen_t length = sizeof peer;
+    if (getpeername(opened, (struct sockaddr *)&peer, &length) == 0) {
+        current->was_connected = 1;
+    }
+    return close(opened);
+}
+
 static int open_direct_socket(void *context, curlsocktype purpose, struct curl_sockaddr *resolved) {
     const hop *current = context;
     host_address connected = address_of(resolved);
@@ -609,7 +634,9 @@ static int open_direct_socket(void *context, curlsocktype purpose, struct curl_s
 static int configure_sockets(const curl_api *api, curl_handle *curl, hop *current) {
     curl_socket_function opener = download_goes_direct(current->url) ? open_direct_socket : open_socket;
     return api->easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, opener) == CURLE_OK &&
-           api->easy_setopt(curl, CURLOPT_OPENSOCKETDATA, (void *)current) == CURLE_OK;
+           api->easy_setopt(curl, CURLOPT_OPENSOCKETDATA, (void *)current) == CURLE_OK &&
+           api->easy_setopt(curl, CURLOPT_CLOSESOCKETFUNCTION, (curl_close_function)close_socket) == CURLE_OK &&
+           api->easy_setopt(curl, CURLOPT_CLOSESOCKETDATA, (void *)current) == CURLE_OK;
 }
 
 static long remaining_deadline(const transfer *state, unsigned long long started) {
@@ -749,6 +776,40 @@ static void refuse_certificate(const curl_api *api, curl_handle *curl, const hop
                                 is_proxys ? CERTIFICATE_OF_THE_PROXY : CERTIFICATE_OF_THE_SERVER, fault, reason);
 }
 
+/** @implNote Before 7.73 libcurl tells a SOCKS proxy's refusal as a connection that failed, and not why. */
+static int refused_by_socks(const hop *current, int code) {
+    return code == CURLE_PROXY || (code == CURLE_COULDNT_CONNECT && current->was_connected);
+}
+
+static int is_about_the_login(long proxy_error) {
+    return proxy_error == CURLPX_NO_AUTH || proxy_error == CURLPX_USER_REJECTED || proxy_error == CURLPX_LONG_USER ||
+           proxy_error == CURLPX_LONG_PASSWORD;
+}
+
+/** Settles a failure that was the named proxy's; 0 for one that was not. */
+static int settle_proxy_failure(const curl_api *api, curl_handle *curl, const hop *current, int code,
+                                const char *reason) {
+    long proxy_error = 0;
+    if (current->proxy->way != PROXY_NAMED) {
+        return 0;
+    }
+    if (code == CURLE_PROXY) {
+        api->easy_getinfo(curl, CURLINFO_PROXY_ERROR, &proxy_error);
+    }
+    if (proxy_error == CURLPX_RESOLVE_HOST) {
+        return 0;
+    }
+    if (refused_by_socks(current, code)) {
+        download_refuse_by_proxy(current->state, current->proxy, is_about_the_login(proxy_error), reason);
+        return 1;
+    }
+    if (code == CURLE_COULDNT_RESOLVE_PROXY || code == CURLE_COULDNT_CONNECT) {
+        download_refuse_unreached_proxy(current->state, current->proxy, reason);
+        return 1;
+    }
+    return 0;
+}
+
 static void settle_failure(const curl_api *api, curl_handle *curl, const hop *current, int code,
                            const char *error_buffer, unsigned long long started) {
     transfer *state = current->state;
@@ -767,7 +828,7 @@ static void settle_failure(const curl_api *api, curl_handle *curl, const hop *cu
         refuse_for_open_files(state);
     } else if (is_certificate_refused(code)) {
         refuse_certificate(api, curl, current, reason);
-    } else {
+    } else if (!settle_proxy_failure(api, curl, current, code, reason)) {
         download_refuse_unfetched(state, current->proxy, reason);
         if (code == CURLE_COULDNT_RESOLVE_HOST) {
             download_mark_host_unresolved(state->answer);
@@ -795,6 +856,10 @@ static char *redirect_target(const curl_api *api, curl_handle *curl, transfer *s
     return copy;
 }
 
+static int ran_out_of_time(const download_answer *answer) {
+    return answer->outcome == DOWNLOAD_CUT_OFF && answer->cut != DOWNLOAD_CUT_SHORT;
+}
+
 static hop_outcome settle_hop(const curl_api *api, curl_handle *curl, hop *current, int code,
                               const char *error_buffer, unsigned long long started, char **next) {
     transfer *state = current->state;
@@ -809,6 +874,9 @@ static hop_outcome settle_hop(const curl_api *api, curl_handle *curl, hop *curre
         transfer_settle_completed(state);
     } else {
         settle_failure(api, curl, current, code, error_buffer, started);
+    }
+    if (ran_out_of_time(state->answer) && current->proxy->way == PROXY_NAMED && !current->was_connected) {
+        download_blame_unreached_proxy(state, current->proxy);
     }
     return HOP_SETTLED;
 }
@@ -872,7 +940,7 @@ static void take_hops(const curl_api *api, transfer *state) {
     char *current_url = NULL;
     for (int hop_index = 0; hop_index <= DOWNLOAD_MAXIMUM_REDIRECTS; hop_index++) {
         const char *url = current_url != NULL ? current_url : state->request.url;
-        hop current = {api, state, url, download_same_origin(state->request.url, url), NULL, 0, 0, 0, 0, 0};
+        hop current = {api, state, url, download_same_origin(state->request.url, url), NULL, 0, 0, 0, 0, 0, 0};
         char *next = NULL;
         hop_outcome outcome = perform_hop(api, &current, started, &next);
         int follows = outcome == HOP_REDIRECTED && download_may_follow(&state->request, url, next);

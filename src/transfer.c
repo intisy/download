@@ -43,6 +43,17 @@ void download_mark_certificate(download_answer *answer, unsigned faults) {
     }
 }
 
+void download_mark_proxy(download_answer *answer, download_proxy_fault fault, download_proxy_source source,
+                         const char *variable, const char *proxy) {
+    if (!answer_covers(answer, offsetof(download_answer, proxy) + sizeof answer->proxy)) {
+        return;
+    }
+    answer->proxy_fault = fault;
+    answer->proxy_source = source;
+    snprintf(answer->proxy_variable, sizeof answer->proxy_variable, "%s", variable == NULL ? "" : variable);
+    snprintf(answer->proxy, sizeof answer->proxy, "%s", proxy);
+}
+
 static void refuse_too_large_a_head(transfer *state) {
     download_answer *answer = state->answer;
     download_refuse(answer, "ask the server's operator to send fewer or shorter headers",

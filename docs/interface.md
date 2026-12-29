@@ -210,6 +210,21 @@ Windows the system's settings, a PAC script's or WPAD's included. Plain http and
 are read is in [platforms.md](platforms.md); one that cannot be read refuses the request instead of sending it directly.
 A proxy the system or a variable names is held to the same tunnel rules.
 
+**A proxy that failed is told as one**, and never as the server: `proxy_fault` says why, 0 in every other answer.
+
+| fault | what it means |
+|---|---|
+| `DOWNLOAD_PROXY_UNUSABLE` | the value names no proxy this system can use; nothing was sent |
+| `DOWNLOAD_PROXY_NOT_REACHED` | its name is unknown, or it did not take the connection; the answer is CUT_OFF when a time limit ended the try |
+| `DOWNLOAD_PROXY_WANTS_SIGN_IN` | it answered 407, or a SOCKS proxy took no login: none was given, or not that one |
+| `DOWNLOAD_PROXY_REFUSED_TUNNEL` | it refused the tunnel with any other status, which may be about the server |
+
+`proxy_source` says who named it: the request, a variable, whose name is in `proxy_variable`, or the system. `proxy` is
+its address as `scheme://host:port` and never holds a login. It is empty where the value has no address that can be read,
+since such a value may be a password, and has no port for the system's own proxy, which Windows does not tell. A proxy that
+takes the connection and then stays silent or hangs up gets no mark, since the server behind it may be the reason; one
+whose certificate was refused has `certificate_faults` instead (`proxy_fault_test`).
+
 **The Windows user's sign-in** is handed to no server, whatever its scheme, host or place on a bypass list, and to no
 proxy a request names, which gets the credentials given with it and nothing else: a proxy may come from any list. The
 proxy the system's own settings name may be handed it, since that is how a corporate proxy knows its users. How each

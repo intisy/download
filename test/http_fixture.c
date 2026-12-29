@@ -532,10 +532,22 @@ static void serve_proxy(http_fixture *fixture, fixture_socket connection, const 
     }
 }
 
+/** Answers a SOCKS5 greeting with version 5 and 255, no way to sign in that is acceptable. */
+static void refuse_every_socks_sign_in(fixture_socket connection) {
+    char greeting[16];
+    if (recv(connection, greeting, sizeof greeting, 0) > 0) {
+        send_all(connection, "\5\xff", 2);
+    }
+}
+
 static void serve_connection(http_fixture *fixture, fixture_socket connection) {
     char head[REQUEST_LIMIT];
     if (fixture->is_proxy && fixture->mode == HTTP_PROXY_KEEPS_SILENT) {
         record_until_gone(fixture, connection);
+        return;
+    }
+    if (fixture->is_proxy && fixture->mode == HTTP_PROXY_TAKES_NO_SOCKS_SIGN_IN) {
+        refuse_every_socks_sign_in(connection);
         return;
     }
     size_t length = read_request(connection, head, sizeof head);

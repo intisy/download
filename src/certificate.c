@@ -50,7 +50,7 @@ void download_refuse_certificate(transfer *state, const char *url, certificate_h
                                  const char *reason) {
     char shown[DOWNLOAD_SHOWN_URL_SIZE];
     char told[FAULTS_CAPACITY];
-    int tells_reason = reason != NULL && (faults & DOWNLOAD_CERTIFICATE_UNACCEPTABLE) != 0;
+    int tells_reason = (faults & DOWNLOAD_CERTIFICATE_UNACCEPTABLE) != 0;
     tell_faults(faults, told, sizeof told);
     download_refuse(state->answer, fix_for(faults), "%s was not fetched: the certificate of %s %s%s%s",
                     download_show_url(url, shown), holder == CERTIFICATE_OF_THE_PROXY ? "the proxy" : "its server", told,

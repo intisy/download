@@ -895,7 +895,9 @@ static unsigned certificate_faults(DWORD flags) {
 static void refuse_unanswered(transfer *state, const hop *current, DWORD error) {
     unsigned faults = error == ERROR_WINHTTP_SECURE_FAILURE ? certificate_faults(current->io.certificate_flags) : 0;
     if (faults != 0) {
-        download_refuse_certificate(state, current->url, CERTIFICATE_OF_THE_SERVER, faults, NULL);
+        char reason[48];
+        snprintf(reason, sizeof reason, "WinHTTP flags 0x%lx", (unsigned long)current->io.certificate_flags);
+        download_refuse_certificate(state, current->url, CERTIFICATE_OF_THE_SERVER, faults, reason);
     } else {
         refuse_error(state, current->proxy, error);
     }

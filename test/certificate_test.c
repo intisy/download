@@ -41,7 +41,7 @@ static const char settings[] =
 static int make_certificates(void) {
     return scratch_write("settings.cnf", settings, sizeof settings - 1) && scratch_write("issued.txt", "", 0) &&
            openssl_run("req -x509 -newkey rsa:2048 -nodes -keyout issuer.key -out issuer.pem -days 2 -config settings.cnf "
-                       "-extensions issuer") &&
+                       "-extensions issuer -subj \"/CN=download test issuer\"") &&
            openssl_run("req -new -newkey rsa:2048 -nodes -keyout server.key -out server.csr -config settings.cnf") &&
            openssl_run(ISSUE "-extensions here -days 2 -out good.pem") &&
            openssl_run(ISSUE "-extensions elsewhere -days 2 -out elsewhere.pem") &&

@@ -10,7 +10,7 @@ typedef enum certificate_holder {
 
 /**
  * Settles a hop to `url` whose certificate the system refused for `faults`, of download_certificate_fault and at least
- * one. `reason` is what the stack said, told only when the faults say nothing by themselves; NULL when it said nothing.
+ * one. `reason` is what the stack said, told only when the faults say nothing by themselves.
  */
 void download_refuse_certificate(transfer *state, const char *url, certificate_holder holder, unsigned faults,
                                  const char *reason);

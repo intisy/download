@@ -17,6 +17,7 @@
 
 #define SERVER_STARTS_WITHIN_MILLISECONDS 20000u
 #define MOMENT_MILLISECONDS 50u
+#define TOLD "told.txt"
 
 /**
  * @file
@@ -84,31 +85,40 @@ static void fetch(const char *url, download_answer *answer) {
     download_fetch_into_memory(&request, answer);
 }
 
-/** Asks again until the server listens. */
-static download_answer fetch_once_it_listens(const char *url) {
+/** The port in the line `ACCEPT 127.0.0.1:port`, which the server prints once it listens; 0 before. */
+static unsigned told_port(void) {
+    char printed[1024];
+    unsigned port = 0;
+    int line_end = 0;
+    long length = scratch_read(TOLD, printed, sizeof printed - 1);
+    printed[length < 0 ? 0 : length] = 0;
+    const char *line = strstr(printed, "ACCEPT ");
+    int is_read = line != NULL && strchr(line, '\n') != NULL &&
+                  sscanf(line, "ACCEPT 127.0.0.1:%u%n", &port, &line_end) == 1 && line_end > 0;
+    return is_read ? port : 0;
+}
+
+/** Starts a server with `certificate` on a port the system gives it, and writes its url once it listens. */
+static openssl_program *start_server(const char *certificate, char *url, size_t capacity) {
+    char arguments[256];
     unsigned long long started = http_now_milliseconds();
-    download_answer answer = empty_answer();
-    fetch(url, &answer);
-    while (answer.outcome == DOWNLOAD_REFUSED && answer.certificate_faults == 0 &&
-           http_now_milliseconds() - started < SERVER_STARTS_WITHIN_MILLISECONDS) {
-        download_answer_release(&answer);
+    unsigned port = 0;
+    snprintf(arguments, sizeof arguments, "s_server -www -accept 127.0.0.1:0 -cert %s -key server.key", certificate);
+    openssl_program *server = openssl_start_telling(arguments, TOLD);
+    while (server != NULL && port == 0 && http_now_milliseconds() - started < SERVER_STARTS_WITHIN_MILLISECONDS) {
         http_pause(MOMENT_MILLISECONDS);
-        answer = empty_answer();
-        fetch(url, &answer);
+        port = told_port();
     }
-    return answer;
+    CHECK(port != 0);
+    snprintf(url, capacity, "https://localhost:%u/", port);
+    return server;
 }
 
 static download_answer fetch_from_a_server_with(const char *certificate) {
-    char arguments[256];
     char url[64];
-    unsigned port = http_free_port();
-    snprintf(arguments, sizeof arguments, "s_server -quiet -www -accept 127.0.0.1:%u -cert %s -key server.key", port,
-             certificate);
-    snprintf(url, sizeof url, "https://localhost:%u/", port);
-    openssl_program *server = openssl_start(arguments);
-    CHECK(server != NULL);
-    download_answer answer = fetch_once_it_listens(url);
+    openssl_program *server = start_server(certificate, url, sizeof url);
+    download_answer answer = empty_answer();
+    fetch(url, &answer);
     openssl_stop(server);
     return answer;
 }
@@ -128,13 +138,7 @@ static void expect_faults(const char *certificate, unsigned faults, const char *
 static void an_answer_without_the_member_is_not_written_past_its_end(void) {
     download_answer answer = empty_answer();
     char url[64];
-    char arguments[256];
-    unsigned port = http_free_port();
-    snprintf(arguments, sizeof arguments, "s_server -quiet -www -accept 127.0.0.1:%u -cert good.pem -key server.key", port);
-    snprintf(url, sizeof url, "https://localhost:%u/", port);
-    openssl_program *server = openssl_start(arguments);
-    download_answer whole = fetch_once_it_listens(url);
-    download_answer_release(&whole);
+    openssl_program *server = start_server("good.pem", url, sizeof url);
     answer.size = (uint32_t)offsetof(download_answer, certificate_faults);
     answer.certificate_faults = 77;
     fetch(url, &answer);

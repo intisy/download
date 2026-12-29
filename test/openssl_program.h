@@ -6,6 +6,9 @@ typedef struct openssl_program openssl_program;
 
 openssl_program *openssl_start(const char *arguments);
 
+/** The same, with what the program prints written to the file `output`, made anew. */
+openssl_program *openssl_start_telling(const char *arguments, const char *output);
+
 /** Ends the program if it still runs, and releases it. */
 void openssl_stop(openssl_program *program);
 

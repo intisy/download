@@ -26,15 +26,17 @@ static HANDLE job_ending_with_this_process(void) {
     return job;
 }
 
-openssl_program *openssl_start(const char *arguments) {
+static openssl_program *start_printing_to(HANDLE output, const char *arguments) {
     char command[COMMAND_CAPACITY];
     STARTUPINFOA startup = {0};
     PROCESS_INFORMATION started;
     openssl_program *program = calloc(1, sizeof *program);
     startup.cb = sizeof startup;
+    startup.dwFlags = output == NULL ? 0 : STARTF_USESTDHANDLES;
+    startup.hStdOutput = output;
     snprintf(command, sizeof command, "\"%s\" %s", DOWNLOAD_TEST_OPENSSL, arguments);
-    if (program == NULL || !CreateProcessA(NULL, command, NULL, NULL, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW, NULL,
-                                           NULL, &startup, &started)) {
+    if (program == NULL || !CreateProcessA(NULL, command, NULL, NULL, output != NULL,
+                                           CREATE_SUSPENDED | CREATE_NO_WINDOW, NULL, NULL, &startup, &started)) {
         free(program);
         return NULL;
     }
@@ -43,6 +45,22 @@ openssl_program *openssl_start(const char *arguments) {
     AssignProcessToJobObject(program->job, started.hProcess);
     ResumeThread(started.hThread);
     CloseHandle(started.hThread);
+    return program;
+}
+
+openssl_program *openssl_start(const char *arguments) {
+    return start_printing_to(NULL, arguments);
+}
+
+openssl_program *openssl_start_telling(const char *arguments, const char *output) {
+    SECURITY_ATTRIBUTES inherited = {sizeof inherited, NULL, TRUE};
+    HANDLE file = CreateFileA(output, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &inherited,
+                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        return NULL;
+    }
+    openssl_program *program = start_printing_to(file, arguments);
+    CloseHandle(file);
     return program;
 }
 
@@ -78,16 +96,22 @@ struct openssl_program {
     pid_t process;
 };
 
-openssl_program *openssl_start(const char *arguments) {
+openssl_program *openssl_start_telling(const char *arguments, const char *output) {
     char command[COMMAND_CAPACITY];
     openssl_program *program = calloc(1, sizeof *program);
-    snprintf(command, sizeof command, "exec '%s' %s </dev/null >/dev/null 2>&1", DOWNLOAD_TEST_OPENSSL, arguments);
+    remove(output);
+    snprintf(command, sizeof command, "exec '%s' %s </dev/null >'%s' 2>/dev/null", DOWNLOAD_TEST_OPENSSL, arguments,
+             output);
     program->process = fork();
     if (program->process == 0) {
         execl("/bin/sh", "sh", "-c", command, (char *)NULL);
         _exit(127);
     }
     return program;
+}
+
+openssl_program *openssl_start(const char *arguments) {
+    return openssl_start_telling(arguments, "printed.txt");
 }
 
 void openssl_stop(openssl_program *program) {

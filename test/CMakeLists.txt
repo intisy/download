@@ -102,5 +102,15 @@ target_compile_definitions(file_test PRIVATE DOWNLOAD_TEST_SCRATCH="${CMAKE_CURR
 download_test(store_test download_test_hooks http_fixture.c scratch.c)
 target_compile_definitions(store_test PRIVATE DOWNLOAD_TEST_SCRATCH="${CMAKE_CURRENT_BINARY_DIR}")
 
+find_program(DOWNLOAD_OPENSSL openssl)
+if(DOWNLOAD_OPENSSL)
+    download_test(certificate_test download http_fixture.c openssl_program.c scratch.c)
+    set_target_properties(certificate_test PROPERTIES ENABLE_EXPORTS ON)
+    target_compile_definitions(certificate_test PRIVATE DOWNLOAD_TEST_OPENSSL="${DOWNLOAD_OPENSSL}"
+        DOWNLOAD_TEST_SCRATCH="${CMAKE_CURRENT_BINARY_DIR}")
+else()
+    message(WARNING "certificate_test is left out: it makes its certificates with the openssl program, which is missing")
+endif()
+
 download_test(network_test download http_fixture.c)
 set_tests_properties(network_test PROPERTIES LABELS network)

@@ -131,6 +131,9 @@ void download_out_of_memory(download_answer *answer);
 
 void download_mark_host_unresolved(download_answer *answer);
 
+/** Marks the answer with the faults of a refused certificate, where the caller's answer has the member. */
+void download_mark_certificate(download_answer *answer, unsigned faults);
+
 /** Refuses since this process has too few files free, so `what` `undone`, and marks the answer with the limit. */
 void download_refuse_for_open_files(download_answer *answer, const char *what, const char *undone);
 

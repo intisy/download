@@ -37,6 +37,12 @@ void download_refuse_for_open_files(download_answer *answer, const char *what, c
     }
 }
 
+void download_mark_certificate(download_answer *answer, unsigned faults) {
+    if (answer_covers(answer, offsetof(download_answer, certificate_faults) + sizeof answer->certificate_faults)) {
+        answer->certificate_faults = faults;
+    }
+}
+
 static void refuse_too_large_a_head(transfer *state) {
     download_answer *answer = state->answer;
     download_refuse(answer, "ask the server's operator to send fewer or shorter headers",

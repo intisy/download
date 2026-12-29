@@ -1,4 +1,5 @@
 #include "cancel_internal.h"
+#include "certificate.h"
 #include "hooks.h"
 #include "kept_session_windows.h"
 #include "memory_internal.h"
@@ -558,6 +559,7 @@ typedef struct hop_io {
     HANDLE stop;
     DWORD error;
     DWORD bytes;
+    DWORD certificate_flags;
     int callback_set;
     int tells_when_left;
     wchar_t *headers;
@@ -580,6 +582,8 @@ static void CALLBACK on_status(HINTERNET handle, DWORD_PTR context, DWORD status
         record_completion(io, ERROR_SUCCESS, 0);
     } else if (status == WINHTTP_CALLBACK_STATUS_SENDING_REQUEST) {
         SetEvent(io->connected);
+    } else if (status == WINHTTP_CALLBACK_STATUS_SECURE_FAILURE) {
+        io->certificate_flags = *(const DWORD *)information;
     } else if (status == WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE) {
         record_completion(io, ERROR_SUCCESS, *(const DWORD *)information);
     } else if (status == WINHTTP_CALLBACK_STATUS_READ_COMPLETE) {
@@ -878,6 +882,25 @@ static int add_request_headers(transfer *state, hop *current) {
     return is_added;
 }
 
+/** The faults WinHTTP's flags tell; 0 when they tell of the connection and of no certificate. */
+static unsigned certificate_faults(DWORD flags) {
+    const DWORD unacceptable = WINHTTP_CALLBACK_STATUS_FLAG_CERT_REV_FAILED | WINHTTP_CALLBACK_STATUS_FLAG_INVALID_CERT |
+                               WINHTTP_CALLBACK_STATUS_FLAG_CERT_REVOKED | WINHTTP_CALLBACK_STATUS_FLAG_CERT_WRONG_USAGE;
+    return ((flags & WINHTTP_CALLBACK_STATUS_FLAG_INVALID_CA) != 0 ? DOWNLOAD_CERTIFICATE_UNTRUSTED : 0u) |
+           ((flags & WINHTTP_CALLBACK_STATUS_FLAG_CERT_DATE_INVALID) != 0 ? DOWNLOAD_CERTIFICATE_OUT_OF_DATE : 0u) |
+           ((flags & WINHTTP_CALLBACK_STATUS_FLAG_CERT_CN_INVALID) != 0 ? DOWNLOAD_CERTIFICATE_OF_ANOTHER_NAME : 0u) |
+           ((flags & unacceptable) != 0 ? DOWNLOAD_CERTIFICATE_UNACCEPTABLE : 0u);
+}
+
+static void refuse_unanswered(transfer *state, const hop *current, DWORD error) {
+    unsigned faults = error == ERROR_WINHTTP_SECURE_FAILURE ? certificate_faults(current->io.certificate_flags) : 0;
+    if (faults != 0) {
+        download_refuse_certificate(state, current->url, CERTIFICATE_OF_THE_SERVER, faults, NULL);
+    } else {
+        refuse_error(state, current->proxy, error);
+    }
+}
+
 /** Sends the request and waits for its head; 1 when the head is there, 0 with the answer settled. */
 static int send_and_receive(transfer *state, hop *current) {
     const download_request *request = &state->request;
@@ -903,7 +926,7 @@ static int send_and_receive(transfer *state, hop *current) {
     if (sent == CALL_FAILED && error == ERROR_WINHTTP_TIMEOUT) {
         transfer_settle_timed_out(state, DOWNLOAD_CUT_CONNECT);
     } else if (sent == CALL_FAILED) {
-        refuse_error(state, current->proxy, error);
+        refuse_unanswered(state, current, error);
     }
     return sent == CALL_DONE && !deadline_struck_at(state, DOWNLOAD_CLOSE_AFTER_RECEIVE);
 }
@@ -1116,7 +1139,7 @@ static int open_handles(const download_request *request, hop *current, winhttp_h
     current->io.callback_set =
         WinHttpSetStatusCallback(handles->request, on_status,
                                  WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_HANDLES |
-                                     WINHTTP_CALLBACK_FLAG_SEND_REQUEST,
+                                     WINHTTP_CALLBACK_FLAG_SEND_REQUEST | WINHTTP_CALLBACK_FLAG_SECURE_FAILURE,
                                  0) != WINHTTP_INVALID_STATUS_CALLBACK;
     if (!current->io.callback_set || !disable_redirects(handles->request) ||
         !resolve_as_told(handles->request)) {

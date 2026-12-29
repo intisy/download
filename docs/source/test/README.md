@@ -4,6 +4,7 @@ The tests. Every rule of the design is a test against `http_fixture.c`, a loopba
 - [CMakeLists.txt](../../../test/CMakeLists.txt) - one executable per test, which library each links (the shipped one or the test-hooks one), and the stand-in libcurl
 - [allocation_failure.h](../../../test/allocation_failure.h) - when a loop that fails each allocation in turn is over, and that it tried every one
 - [answer_head_test.c](../../../test/answer_head_test.c) - every header with its repeats and its own bytes, the limit of a head, and a redirect that is the answer
+- [certificate_test.c](../../../test/certificate_test.c) - a certificate of an unknown issuer, out of date, of another name, and a good one, from local servers and with nothing installed
 - [check.h](../../../test/check.h) - the CHECK macro and the summary each test ends with
 - [environment_proxy_test.c](../../../test/environment_proxy_test.c) - the proxy variables: one table of names, values and NO_PROXY entries for both stacks, and no password told or left in freed memory
 - [environment_support.h](../../../test/environment_support.h) - setting and clearing the proxy variables of the test's own process
@@ -17,6 +18,8 @@ The tests. Every rule of the design is a test against `http_fixture.c`, a loopba
 - [memory_test.c](../../../test/memory_test.c) - every allocation a fetch makes, failed one at a time, answers OUT_OF_MEMORY carrying nothing; a declared length reserves no more than a step
 - [network_test.c](../../../test/network_test.c) - a pinned file fetched over the real stack, directly and through a relayed tunnel
 - [open_files_test.c](../../../test/open_files_test.c) - on Linux and macOS, a process with too few files free is told its limit, before libcurl was loaded and after
+- [openssl_program.c](../../../test/openssl_program.c) - running the openssl program, which makes that test's certificates and serves them
+- [openssl_program.h](../../../test/openssl_program.h) - starting, awaiting and ending it
 - [origin_test.c](../../../test/origin_test.c) - the public origin reader through its header alone: the text of an origin, a refused url, one that does not fit, and two urls compared
 - [overwrite_test.c](../../../test/overwrite_test.c) - every place of a request and an answer holding a secret in turn, and no block freed with it
 - [plain_proxy_test.c](../../../test/plain_proxy_test.c) - the plain http hook through a named proxy: carried with it on, refused unsent with it off

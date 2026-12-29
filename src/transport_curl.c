@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "certificate.h"
 #include "file_system.h"
 #include "hooks.h"
 #include "memory_internal.h"
@@ -70,6 +71,7 @@ enum {
 
 enum { CURLINFO_STRING = 0x100000, CURLINFO_LONG = 0x200000 };
 enum { CURLINFO_REDIRECT_URL = CURLINFO_STRING + 31, CURLINFO_HTTP_CONNECTCODE = CURLINFO_LONG + 22 };
+enum { CURLINFO_SSL_VERIFYRESULT = CURLINFO_LONG + 13, CURLINFO_PROXY_SSL_VERIFYRESULT = CURLINFO_LONG + 47 };
 enum { CURLPROTO_HTTP = 1, CURLPROTO_HTTPS = 2 };
 enum { CURLAUTH_BASIC = 1, CURLHEADER_SEPARATE = 1, CURL_GLOBAL_DEFAULT = 3 };
 enum {
@@ -80,6 +82,8 @@ enum {
     CURLE_PARTIAL_FILE = 18,
     CURLE_OUT_OF_MEMORY = 27,
     CURLE_OPERATION_TIMEDOUT = 28,
+    CURLE_PEER_FAILED_VERIFICATION_BEFORE_7_62 = 51,
+    CURLE_PEER_FAILED_VERIFICATION = 60,
     CURLE_SSL_CACERT_BADFILE = 77
 };
 
@@ -679,10 +683,56 @@ static int failed_to_begin(int code) {
            code == CURLE_OUT_OF_MEMORY || code == CURLE_SSL_CACERT_BADFILE;
 }
 
+static int is_certificate_refused(int code) {
+    return code == CURLE_PEER_FAILED_VERIFICATION || code == CURLE_PEER_FAILED_VERIFICATION_BEFORE_7_62;
+}
+
+/** The numbers OpenSSL's x509_vfy.h gives what a check of a certificate found, LibreSSL's as well. */
+static unsigned fault_of_the_check(long result) {
+    switch (result) {
+        case 2:
+        case 18:
+        case 19:
+        case 20:
+        case 21:
+            return DOWNLOAD_CERTIFICATE_UNTRUSTED;
+        case 9:
+        case 10:
+            return DOWNLOAD_CERTIFICATE_OUT_OF_DATE;
+        case 62:
+        case 64:
+            return DOWNLOAD_CERTIFICATE_OF_ANOTHER_NAME;
+        default:
+            return DOWNLOAD_CERTIFICATE_UNACCEPTABLE;
+    }
+}
+
+/** @implNote libcurl compares the name itself, and says a mismatch only in its text. */
+static int tells_another_name(const char *reason) {
+    return strstr(reason, "subject name") != NULL && strstr(reason, "match") != NULL;
+}
+
+/** Whether the refused certificate is an https proxy's own: no tunnel stood yet. */
+static int is_proxys_certificate(const curl_api *api, curl_handle *curl, const hop_proxy *proxy) {
+    long tunnel = 0;
+    return proxy->way == PROXY_NAMED && strcmp(proxy->scheme, "https") == 0 &&
+           api->easy_getinfo(curl, CURLINFO_HTTP_CONNECTCODE, &tunnel) == CURLE_OK && tunnel == 0;
+}
+
+static void refuse_certificate(const curl_api *api, curl_handle *curl, const hop *current, const char *reason) {
+    int is_proxys = is_proxys_certificate(api, curl, current->proxy);
+    long result = 0;
+    api->easy_getinfo(curl, is_proxys ? CURLINFO_PROXY_SSL_VERIFYRESULT : CURLINFO_SSL_VERIFYRESULT, &result);
+    unsigned fault = tells_another_name(reason) ? DOWNLOAD_CERTIFICATE_OF_ANOTHER_NAME : fault_of_the_check(result);
+    download_refuse_certificate(current->state, current->url,
+                                is_proxys ? CERTIFICATE_OF_THE_PROXY : CERTIFICATE_OF_THE_SERVER, fault, reason);
+}
+
 static void settle_failure(const curl_api *api, curl_handle *curl, const hop *current, int code,
                            const char *error_buffer, unsigned long long started) {
     transfer *state = current->state;
     long tunnel = refused_tunnel_status(api, curl);
+    const char *reason = error_buffer[0] != 0 ? error_buffer : api->easy_strerror(code);
     if (tunnel != 0) {
         download_refuse_tunnel(state, current->proxy, tunnel);
     } else if (code == CURLE_PARTIAL_FILE && state->declared_known) {
@@ -691,9 +741,10 @@ static void settle_failure(const curl_api *api, curl_handle *curl, const hop *cu
         settle_timeout(state, started);
     } else if (current->lacked_a_socket || (failed_to_begin(code) && lacks_files_to_begin())) {
         refuse_for_open_files(state);
+    } else if (is_certificate_refused(code)) {
+        refuse_certificate(api, curl, current, reason);
     } else {
-        download_refuse_unfetched(state, current->proxy,
-                                  error_buffer[0] != 0 ? error_buffer : api->easy_strerror(code));
+        download_refuse_unfetched(state, current->proxy, reason);
         if (code == CURLE_COULDNT_RESOLVE_HOST) {
             download_mark_host_unresolved(state->answer);
         }

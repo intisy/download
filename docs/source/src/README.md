@@ -5,6 +5,8 @@ The library's sources. A request is checked in `request.c` before anything is se
 - [address.h](../../../src/address.h) - the host kinds and the loopback rule
 - [cancel.c](../../../src/cancel.c) - the cancellation token: a stop from any thread, and the action a running transfer registers to be stopped
 - [cancel_internal.h](../../../src/cancel_internal.h) - claiming a token for one transfer and setting what a stop does to it
+- [certificate.c](../../../src/certificate.c) - what an answer says of a certificate the system refused: its faults, and what to do about them
+- [certificate.h](../../../src/certificate.h) - that refusal, which both stacks word through it
 - [fetch.c](../../../src/fetch.c) - the common run of a transfer with its token claimed, and the memory and stream consumers
 - [file.c](../../../src/file.c) - the file path: the partial file, the hash check, the rename into place, and hashing a stored file
 - [file_internal.h](../../../src/file_internal.h) - hashing a file, shared by the file path and the store

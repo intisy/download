@@ -116,6 +116,14 @@ typedef enum download_cut {
     DOWNLOAD_CUT_CONNECT
 } download_cut;
 
+/** Why the system refused a certificate; one can have several faults at once. */
+typedef enum download_certificate_fault {
+    DOWNLOAD_CERTIFICATE_UNTRUSTED = 1,
+    DOWNLOAD_CERTIFICATE_OUT_OF_DATE = 2,
+    DOWNLOAD_CERTIFICATE_OF_ANOTHER_NAME = 4,
+    DOWNLOAD_CERTIFICATE_UNACCEPTABLE = 8
+} download_certificate_fault;
+
 /**
  * What a transfer found. STATUS carries the final status; CUT_OFF its `cut`, and `declared` for a body cut short;
  * TOO_LARGE a body past the byte limit, refused before reading when `declared_known`; REFUSED and the other failures a
@@ -126,7 +134,10 @@ typedef enum download_cut {
  * appended since is filled only where `size` covers it. `open_file_limit` marks a REFUSED or UNWRITABLE answer that
  * needed one more file or socket than this process may open: it is that limit, which a system may set as low as 256,
  * and 0 for any other answer; Windows sets none. A name that does not resolve while fewer than 8 more files may be
- * opened carries that mark and not `host_unresolved`, since no system tells the two apart there. `head_too_large` is 1 for a REFUSED answer whose headers passed DOWNLOAD_HEAD_LIMIT.
+ * opened carries that mark and not `host_unresolved`, since no system tells the two apart there. `head_too_large` is 1 for
+ * a REFUSED answer whose headers passed DOWNLOAD_HEAD_LIMIT. `certificate_faults` holds every download_certificate_fault
+ * the system told of the certificate of the server, or of an https proxy, for a REFUSED answer that failed on it, and 0
+ * for any other answer; libcurl tells the first fault it finds alone.
  * Everything allocated is released with download_answer_release.
  */
 typedef struct download_answer {
@@ -149,6 +160,7 @@ typedef struct download_answer {
     int already_stored;
     uint64_t open_file_limit;
     uint64_t head_too_large;
+    uint64_t certificate_faults;
 } download_answer;
 
 /**

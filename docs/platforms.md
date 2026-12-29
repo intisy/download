@@ -172,6 +172,19 @@ pausing 700 ms between parts, the first part reached the sink well before the la
   the option (8.5.0, 2026-12-29, `silent_lookup_test`). The thread ends with its lookup and releases what it holds, read
   in the sources of 7.87.0, 8.5.0, 8.14.1, 8.16.0 to 8.18.0 and 8.24.0-rc3. An older libcurl, such as that of Ubuntu 22.04, still waits.
 
+## What each stack tells of a refused certificate
+
+Seen 2026-12-29 with certificates of a test's own issuer (`certificate_test`): Windows 11 build 26300, libcurl 8.5.0 with
+OpenSSL 3.0.13.
+
+- **WinHTTP names every fault at once**, in the flags of its secure failure callback: an expired certificate of an
+  unknown issuer is told as both. The error itself, 12175, is the same for all of them.
+- **libcurl names the first fault it meets alone**, the issuer before the dates and both before the name. The first two
+  are read from `CURLINFO_SSL_VERIFYRESULT`, whose numbers are OpenSSL's and LibreSSL's, the name from libcurl's text,
+  the one place where it stands. A libcurl on another TLS library ends as UNACCEPTABLE with libcurl's own text.
+- **The test trusts its issuer on Linux alone**, by handing libcurl that file in place of the system's, so a good
+  certificate and the faults behind an unknown issuer are seen there. Nothing is installed on any system.
+
 ## The session kept open on Windows
 
 Each time the last WinHTTP session of a process closes after a request, WinHTTP leaves one event handle behind for good.

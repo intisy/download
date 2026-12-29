@@ -132,6 +132,20 @@ REFUSED, or UNWRITABLE where the file to write could not be made, with the limit
 answer, and never as a network that failed. A name that does not resolve is told that way too while fewer than 8 more
 files may be opened, since the resolver's answer does not tell the two apart ([platforms.md](platforms.md)).
 
+**A certificate the system refuses is told as one**: the answer is REFUSED with every fault the system named in
+`certificate_faults`, 0 in every other answer, and its `detail` and `fix` say which and what to do.
+
+| fault | what it means | what helps |
+|---|---|---|
+| `DOWNLOAD_CERTIFICATE_UNTRUSTED` | its issuer is unknown here, as a company's or a self-made one is | installing the issuer's certificate in the system's store, by whoever trusts it |
+| `DOWNLOAD_CERTIFICATE_OUT_OF_DATE` | expired, or not valid yet | this machine's date, or a new certificate |
+| `DOWNLOAD_CERTIFICATE_OF_ANOTHER_NAME` | it does not name the host asked for | the right name, or a certificate that has it |
+| `DOWNLOAD_CERTIFICATE_UNACCEPTABLE` | refused for anything else | a corrected certificate |
+
+There is no way to have a refused certificate accepted: no option, no variable. `detail` names the url the certificate
+was shown for, after a redirect the redirect's, and says so when it is an https proxy's own
+([platforms.md](platforms.md#what-each-stack-tells-of-a-refused-certificate)).
+
 ## Response headers by name
 
 `response_header_names` lists the headers the caller wants; `answer->header_values` holds each one's value in the

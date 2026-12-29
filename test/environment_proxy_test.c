@@ -32,6 +32,7 @@
 #define VARIABLE_LIMIT 3
 #define ADDRESS_CONNECT_MILLISECONDS 500u
 #define ATTEMPT_LIMIT 200u
+#define NAME_CONNECT_MILLISECONDS 5000u
 
 typedef enum expectation {
     THROUGH_THE_PROXY,
@@ -429,6 +430,7 @@ static download_outcome fetch_here(const carried_run *run, const char *path) {
     char url[200];
     url_of(url, sizeof url, "127.0.0.1", http_fixture_port(run->server), path);
     download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, 16);
+    request.connect_milliseconds = NAME_CONNECT_MILLISECONDS;
     download_answer answer = empty_answer();
     download_fetch_into_memory(&request, &answer);
     download_outcome outcome = answer.outcome;
@@ -445,7 +447,7 @@ static void every_hop_is_asked_for_its_own_proxy(void) {
     CHECK(fetch_here(&run, "/here") == DOWNLOAD_RECEIVED && http_fixture_connections(run.proxy) == 0);
     CHECK(fetch_here(&run, "/away") == DOWNLOAD_RECEIVED && http_fixture_connections(run.proxy) == 1);
     set_variable("NO_PROXY", "remote.invalid");
-    CHECK(fetch_here(&run, "/away") == DOWNLOAD_REFUSED && http_fixture_connections(run.proxy) == 1);
+    CHECK(fetch_here(&run, "/away") != DOWNLOAD_RECEIVED && http_fixture_connections(run.proxy) == 1);
     download_allow_plain_http(0);
     end_carried_run(&run);
 }

@@ -27,13 +27,15 @@
  * DNS server is asked for.
  */
 
-#define TARGET "https://" NAME_NEVER_ASKED("target.invalid") "/file"
+#define TARGET "https://target.invalid/file"
+#define NOTHING_THERE "https://127.0.0.1:1/"
 #define NOBODY NAME_NEVER_ASKED("nobody.invalid")
 #define SECRET "s3cret-of-the-proxy"
 #define LOGIN "user:" SECRET "@"
 #define VARIABLE "HTTPS_PROXY"
 #define SHORT_CONNECT_MILLISECONDS 700u
 #define WAITING_LIMIT 16
+#define NAME_CONNECT_MILLISECONDS 3000u
 
 typedef struct fault_case {
     const char *name;
@@ -119,8 +121,9 @@ static void name_system_proxy(const char *value) {
 #endif
 }
 
-static download_answer fetch_through(download_proxy_source source, const char *proxy, unsigned connect_milliseconds) {
-    download_request request = limited_request_for(TARGET, NOT_TIMED_MILLISECONDS, 16);
+static download_answer fetch_through(const char *url, download_proxy_source source, const char *proxy,
+                                     unsigned connect_milliseconds) {
+    download_request request = limited_request_for(url, NOT_TIMED_MILLISECONDS, 16);
     request.connect_milliseconds = connect_milliseconds;
     download_answer answer = empty_answer();
     clear_proxy_environment();
@@ -150,6 +153,12 @@ static void tell(const char *name, const download_answer *answer) {
     check_failures++;
 }
 
+/** A name nobody knows may end by the limit instead, where the resolver says nothing of it. */
+static int has_failed_as_expected(const fault_case *one, const download_answer *answer) {
+    return answer->outcome == DOWNLOAD_REFUSED ||
+           (strstr(one->value, NOBODY) != NULL && answer->outcome == DOWNLOAD_CUT_OFF);
+}
+
 static void run_case(const fault_case *one) {
     http_fixture *proxy = http_fixture_start_proxy(one->mode, "Basic bm9ib2R5OnRha2VzIHRoaXM=");
     char value[320];
@@ -159,8 +168,9 @@ static void run_case(const fault_case *one) {
     if (one->is_closed) {
         free(http_fixture_stop(proxy));
     }
-    download_answer answer = fetch_through(one->source, value, 0);
-    if (answer.outcome != DOWNLOAD_REFUSED || answer.host_unresolved || answer.fix == NULL ||
+    download_answer answer = fetch_through(TARGET, one->source, value,
+                                           strstr(value, NOBODY) == NULL ? 0 : NAME_CONNECT_MILLISECONDS);
+    if (!has_failed_as_expected(one, &answer) || answer.host_unresolved || answer.fix == NULL ||
         !is_marked(&answer, one->fault, one->source, told) || strstr(answer.detail, SECRET) != NULL) {
         tell(one->name, &answer);
     }
@@ -176,7 +186,7 @@ static void a_silent_proxy_is_not_told_as_one_not_reached(void) {
     http_fixture *proxy = http_fixture_start_proxy(HTTP_PROXY_KEEPS_SILENT, NULL);
     char value[64];
     with_port(value, sizeof value, "http://127.0.0.1:PORT", (unsigned)http_fixture_port(proxy));
-    download_answer answer = fetch_through(DOWNLOAD_PROXY_FROM_VARIABLE, value, SHORT_CONNECT_MILLISECONDS);
+    download_answer answer = fetch_through(TARGET, DOWNLOAD_PROXY_FROM_VARIABLE, value, SHORT_CONNECT_MILLISECONDS);
     if (answer.outcome != DOWNLOAD_CUT_OFF || answer.cut != DOWNLOAD_CUT_CONNECT || answer.proxy_fault != 0) {
         tell("a silent proxy", &answer);
     }
@@ -251,7 +261,7 @@ static void a_proxy_that_does_not_answer_in_time_is_told_as_not_reached(void) {
     memset(&port, 0, sizeof port);
     start_unanswered_port(&port);
     with_port(value, sizeof value, "http://127.0.0.1:PORT", port.number);
-    download_answer answer = fetch_through(DOWNLOAD_PROXY_FROM_VARIABLE, value, SHORT_CONNECT_MILLISECONDS);
+    download_answer answer = fetch_through(TARGET, DOWNLOAD_PROXY_FROM_VARIABLE, value, SHORT_CONNECT_MILLISECONDS);
     end_unanswered_port(&port);
     if (answer.outcome != DOWNLOAD_CUT_OFF || answer.cut != DOWNLOAD_CUT_CONNECT || strstr(answer.detail, value) == NULL ||
         !is_marked(&answer, DOWNLOAD_PROXY_NOT_REACHED, DOWNLOAD_PROXY_FROM_VARIABLE, value)) {
@@ -261,7 +271,7 @@ static void a_proxy_that_does_not_answer_in_time_is_told_as_not_reached(void) {
 }
 
 static void a_server_that_fails_without_a_proxy_marks_none(void) {
-    download_answer answer = fetch_through(DOWNLOAD_PROXY_FROM_VARIABLE, NULL, 0);
+    download_answer answer = fetch_through(NOTHING_THERE, DOWNLOAD_PROXY_FROM_VARIABLE, NULL, 0);
     if (answer.outcome != DOWNLOAD_REFUSED || answer.proxy_fault != 0 || answer.proxy_source != 0 ||
         answer.proxy[0] != 0) {
         tell("no proxy", &answer);

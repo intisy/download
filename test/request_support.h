@@ -12,8 +12,9 @@
 #define LABEL_OF_59 "a2345678901234567890123456789012345678901234567890123456789."
 
 /**
- * A name of 254 characters that ends in `end`, a literal of 14. No DNS name may be so long, so every resolver answers
- * by itself that there is none and asks no server.
+ * A name of 254 characters that ends in `end`, a literal of 14. No DNS message can hold one so long, so no server is
+ * asked: the resolvers of Linux and Windows say at once that there is none, that of macOS says nothing, so a request for
+ * it needs a limit and may end by it.
  */
 #define NAME_NEVER_ASKED(end) LABEL_OF_59 LABEL_OF_59 LABEL_OF_59 LABEL_OF_59 end
 

@@ -230,8 +230,9 @@ Measured with WinHTTP of Windows 11 and libcurl 8.19.0 (2026-12-27):
 - **A system lets a process open so many files and no more**: macOS 256 unless told otherwise, Linux often 1024, Windows
   sets no such limit. libcurl tells a transfer that hit it as a connection or a name that failed, so the library opens
   the sockets itself and hears the reason, and after a failed lookup or start asks the system whether 8 more files can
-  be opened, which is what those need at once (`open_files_test`). libcurl not loaded for that reason is loaded by the
-  next transfer.
+  be opened, which is what those need at once (`open_files_test`). libcurl is not loaded before
+  those can be opened, since macOS's ends the whole process otherwise ("Auto configuration failed"); a later transfer
+  loads it.
 - **WinHTTP refuses a head past 64 KiB** (12182), which answers as the library's own limit does. In about one of 200
   requests it answers such a head as one it cannot read instead (12152), so that answer is REFUSED naming the error and
   not the limit, without the mark. libcurl takes 100 KB in one line and 300 KB in all.

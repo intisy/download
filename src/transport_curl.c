@@ -238,11 +238,13 @@ static void *open_library(int *out_of_memory) {
 /**
  * libcurl's functions, loaded once; NULL when it cannot be loaded, *out_of_memory set when memory ran out. Neither that
  * nor a lack of files is remembered, since either passes.
+ *
+ * @implNote The files are asked for first: macOS's libcurl ends the whole process when its TLS library starts without one.
  */
 static const curl_api *load_api(int *out_of_memory) {
     pthread_mutex_lock(&api_lock);
     *out_of_memory = 0;
-    if (!load_attempted) {
+    if (!load_attempted && !lacks_files_to_begin()) {
         loaded_api.handle = open_library(out_of_memory);
         load_attempted = loaded_api.handle != NULL || (!*out_of_memory && !lacks_files_to_begin());
         int usable = loaded_api.handle != NULL && resolve_all(&loaded_api) &&
